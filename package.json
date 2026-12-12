@@ -1,0 +1,10 @@
+{
+  "name": "zoom-mentor-ao-vivo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Robô de chat do Zoom para os cursos de Gino Terentim (Cloudflare Worker + D1 + Recall.ai + Claude).",
+  "scripts": {
+    "teste": "node test/teste-local.mjs"
+  }
+}

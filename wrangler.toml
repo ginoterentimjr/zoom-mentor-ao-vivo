@@ -1,0 +1,21 @@
+name = "zoom-mentor-ao-vivo"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+# Painel (arquivos estáticos). Caminhos que não são arquivos seguem para o Worker (/api, /webhook).
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "zoom-mentor-ao-vivo"
+database_id = "f07fbbaa-cfec-463f-a459-dcda6a20ac9d"
+
+# Valores públicos. As chaves (RECALL_API_KEY, RECALL_WEBHOOK_SECRET, ANTHROPIC_API_KEY, PAINEL_SENHA)
+# ficam só nos segredos do Worker, no painel da Cloudflare, e nunca neste repositório.
+[vars]
+RECALL_REGION = "us-east-1"
+
+[observability]
+enabled = true

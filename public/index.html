@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mentor ao vivo · Gino Terentim</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%2314161C'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23C9A227'/%3E%3C/svg%3E">
+<style>
+:root{
+  --tinta:#14161C; --tinta2:#2A2E38; --texto:#1F2329; --suave:#6B7280; --linha:#E5E7EB; --fundo:#F6F5F2; --papel:#FFFFFF;
+  --ouro:#C9A227; --ouro-claro:#F6EFD6; --verde:#16A34A; --verde-claro:#DCFCE7; --ambar:#D97706; --ambar-claro:#FEF3C7;
+  --vermelho:#B91C1C; --vermelho-claro:#FEE2E2; --azul:#1D4ED8; --azul-claro:#DBEAFE; --cinza-claro:#F3F4F6;
+  --raio:12px; --sombra:0 1px 2px rgba(0,0,0,.05),0 4px 14px rgba(0,0,0,.05);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--fundo);color:var(--texto);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--azul)}
+.oculto{display:none!important}
+
+/* Topo */
+.topo{background:var(--tinta);color:#fff;padding:14px 24px;display:flex;align-items:center;gap:14px;position:sticky;top:0;z-index:10}
+.marca{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.2px;cursor:pointer}
+.marca .disco{width:30px;height:30px;border-radius:50%;background:var(--tinta2);display:grid;place-items:center}
+.marca .disco i{width:12px;height:12px;border-radius:50%;background:var(--ouro);display:block}
+.marca small{display:block;font-weight:400;color:#AEB4C0;font-size:12px}
+.topo .espaco{flex:1}
+.topo .btn-fantasma{color:#D1D5DB;border-color:#3A3F4B}
+.topo .btn-fantasma:hover{background:#22262F}
+
+main{max-width:1180px;margin:0 auto;padding:24px}
+
+/* Botões e campos */
+.btn{border:1px solid var(--linha);background:var(--papel);border-radius:10px;padding:9px 14px;cursor:pointer;font-weight:600;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.btn:hover{background:var(--cinza-claro)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn-principal{background:var(--tinta);color:#fff;border-color:var(--tinta)}
+.btn-principal:hover{background:#000}
+.btn-ouro{background:var(--ouro);color:var(--tinta);border-color:var(--ouro)}
+.btn-ouro:hover{background:#B8921F}
+.btn-perigo{color:var(--vermelho);border-color:#F3C4C4}
+.btn-perigo:hover{background:var(--vermelho-claro)}
+.btn-fantasma{background:transparent}
+.btn-pequeno{padding:5px 10px;font-size:13px;border-radius:8px}
+label.rotulo{display:block;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--suave);margin:0 0 6px}
+.campo{width:100%;border:1px solid var(--linha);border-radius:10px;padding:10px 12px;background:#fff;outline:none}
+.campo:focus{border-color:var(--ouro);box-shadow:0 0 0 3px var(--ouro-claro)}
+textarea.campo{resize:vertical;min-height:120px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ajuda{font-size:13px;color:var(--suave);margin-top:6px}
+
+/* Cartões */
+.cabecalho-pagina{display:flex;align-items:flex-end;gap:16px;margin-bottom:18px;flex-wrap:wrap}
+.cabecalho-pagina h1{margin:0;font-size:26px;letter-spacing:-.3px}
+.cabecalho-pagina p{margin:4px 0 0;color:var(--suave)}
+.cabecalho-pagina .espaco{flex:1}
+.grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px}
+.cartao{background:var(--papel);border:1px solid var(--linha);border-radius:var(--raio);box-shadow:var(--sombra);padding:18px}
+.cartao-curso{cursor:pointer;transition:transform .12s,box-shadow .12s;position:relative;overflow:hidden}
+.cartao-curso:hover{transform:translateY(-2px);box-shadow:0 2px 4px rgba(0,0,0,.06),0 10px 24px rgba(0,0,0,.08)}
+.cartao-curso.vivo{border-color:#86EFAC}
+.cartao-curso.vivo::before{content:"";position:absolute;inset:0 0 auto 0;height:4px;background:var(--verde)}
+.cartao-curso .linha1{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.cartao-curso h3{margin:0 0 4px;font-size:17px;line-height:1.3}
+.cartao-curso .robo{color:var(--suave);font-size:13px;margin-bottom:12px}
+.numeros{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;border-top:1px solid var(--linha);padding-top:12px}
+.numeros b{display:block;font-size:18px}
+.numeros span{font-size:12px;color:var(--suave)}
+
+/* Selos */
+.sigla{background:var(--tinta);color:#fff;font-weight:700;font-size:12px;border-radius:6px;padding:2px 8px;letter-spacing:.5px}
+.selo{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;border-radius:999px;padding:4px 10px}
+.selo .ponto{width:8px;height:8px;border-radius:50%;background:currentColor}
+.selo-vivo{background:var(--verde);color:#fff}
+.selo-vivo .ponto{background:#fff;animation:pulsa 1.4s infinite}
+.selo-espera{background:var(--ambar-claro);color:var(--ambar)}
+.selo-espera .ponto{animation:pulsa 1.4s infinite}
+.selo-offline{background:var(--cinza-claro);color:#9CA3AF}
+.selo-erro{background:var(--vermelho-claro);color:var(--vermelho)}
+@keyframes pulsa{0%{box-shadow:0 0 0 0 rgba(255,255,255,.8)}70%{box-shadow:0 0 0 7px rgba(255,255,255,0)}100%{box-shadow:0 0 0 0 rgba(255,255,255,0)}}
+.selo-espera .ponto{box-shadow:none}
+.modo{font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px}
+.modo-ativo{background:var(--ouro-claro);color:#8A6D12}
+.modo-inativo{background:var(--cinza-claro);color:var(--suave)}
+.espaco{flex:1}
+
+/* Detalhe */
+.voltar{background:none;border:none;color:var(--suave);cursor:pointer;padding:0;margin-bottom:10px;font-weight:600}
+.voltar:hover{color:var(--texto)}
+.titulo-curso{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.titulo-curso h1{margin:0;font-size:26px;letter-spacing:-.3px}
+.comando{display:grid;grid-template-columns:1.1fr 1.4fr;gap:16px;margin-bottom:18px}
+@media (max-width:860px){.comando{grid-template-columns:1fr}}
+.interruptor{display:flex;align-items:center;gap:16px}
+.chave{position:relative;width:86px;height:44px;border-radius:999px;background:#D1D5DB;border:none;cursor:pointer;flex:none;transition:background .15s}
+.chave::after{content:"";position:absolute;top:5px;left:5px;width:34px;height:34px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:left .15s}
+.chave.ligada{background:var(--verde)}
+.chave.ligada::after{left:47px}
+.interruptor h2{margin:0;font-size:18px}
+.interruptor p{margin:2px 0 0;color:var(--suave);font-size:14px}
+.linha-link{display:flex;gap:8px;margin-top:6px}
+.linha-botoes{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+
+.abas{display:flex;gap:4px;border-bottom:1px solid var(--linha);margin-bottom:16px;overflow-x:auto}
+.aba{background:none;border:none;border-bottom:3px solid transparent;padding:10px 14px;font-weight:700;color:var(--suave);cursor:pointer;white-space:nowrap}
+.aba.atual{color:var(--texto);border-bottom-color:var(--ouro)}
+.contador{background:var(--cinza-claro);border-radius:999px;font-size:11px;padding:1px 7px;margin-left:6px}
+
+/* Conversa */
+.feed{display:flex;flex-direction:column;gap:10px;max-height:62vh;overflow-y:auto;padding:4px}
+.msg{background:var(--papel);border:1px solid var(--linha);border-radius:12px;padding:12px 14px}
+.msg .cab{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--suave);margin-bottom:4px;flex-wrap:wrap}
+.msg .autor{font-weight:700;color:var(--texto)}
+.msg .texto{white-space:pre-wrap}
+.msg .resposta{margin-top:10px;background:var(--ouro-claro);border-radius:10px;padding:10px 12px;white-space:pre-wrap}
+.msg .resposta .quem{font-size:12px;font-weight:800;color:#8A6D12;margin-bottom:2px;text-transform:uppercase;letter-spacing:.4px}
+.msg .motivo{font-size:12px;color:var(--suave);margin-top:6px}
+.msg.do_robo{background:#FAFAF7;border-style:dashed}
+.decisao{font-size:11px;font-weight:800;border-radius:6px;padding:2px 7px;text-transform:uppercase;letter-spacing:.4px}
+.d-responder{background:var(--verde-claro);color:#166534}
+.d-professor{background:var(--azul-claro);color:var(--azul)}
+.d-ignorar{background:var(--cinza-claro);color:var(--suave)}
+.d-modo_inativo{background:var(--cinza-claro);color:var(--suave)}
+.d-analisando{background:var(--ambar-claro);color:var(--ambar)}
+.d-erro{background:var(--vermelho-claro);color:var(--vermelho)}
+.d-do_robo{background:var(--ouro-claro);color:#8A6D12}
+.vazio{color:var(--suave);text-align:center;padding:40px 10px}
+
+/* Tabelas */
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--suave);padding:8px 10px;border-bottom:1px solid var(--linha);background:#FAFAF9;position:sticky;top:0}
+td{padding:10px;border-bottom:1px solid var(--linha);vertical-align:top}
+tr.clicavel{cursor:pointer}
+tr.clicavel:hover td{background:#FAFAF9}
+tr.escolhida td{background:var(--ouro-claro)}
+.tabela-rolagem{max-height:60vh;overflow:auto;border:1px solid var(--linha);border-radius:10px;background:#fff}
+.filtros{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+.filtro{border:1px solid var(--linha);background:#fff;border-radius:999px;padding:4px 12px;font-size:13px;font-weight:600;cursor:pointer}
+.filtro.atual{background:var(--tinta);color:#fff;border-color:var(--tinta)}
+
+.form-grade{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:700px){.form-grade{grid-template-columns:1fr}}
+.form-grade .inteiro{grid-column:1/-1}
+
+/* Login e avisos */
+.login{max-width:380px;margin:12vh auto 0;text-align:center}
+.login h1{margin:14px 0 4px;font-size:24px}
+.login p{color:var(--suave);margin:0 0 22px}
+.login .disco{width:56px;height:56px;border-radius:50%;background:var(--tinta);display:grid;place-items:center;margin:0 auto}
+.login .disco i{width:20px;height:20px;border-radius:50%;background:var(--ouro);display:block}
+.aviso{border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.aviso-erro{background:var(--vermelho-claro);color:var(--vermelho)}
+.aviso-ok{background:var(--verde-claro);color:#166534}
+.aviso-info{background:var(--azul-claro);color:#1E3A8A}
+#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--tinta);color:#fff;padding:10px 18px;border-radius:10px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.25);z-index:50;transition:opacity .2s}
+.modal-fundo{position:fixed;inset:0;background:rgba(20,22,28,.45);display:grid;place-items:center;z-index:40;padding:16px}
+.modal{background:#fff;border-radius:14px;max-width:520px;width:100%;padding:22px;box-shadow:0 20px 50px rgba(0,0,0,.3)}
+.modal h2{margin:0 0 14px}
+.eventos li{padding:6px 0;border-bottom:1px solid var(--linha);font-size:14px;list-style:none}
+.eventos{padding:0;margin:0}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+</style>
+</head>
+<body>
+
+<header class="topo oculto" id="topo">
+  <div class="marca" onclick="irPara('#/')">
+    <div class="disco"><i></i></div>
+    <div>Mentor ao vivo<small>Gino Terentim · Rethinking Learning</small></div>
+  </div>
+  <div class="espaco"></div>
+  <span id="selo-geral"></span>
+  <button class="btn btn-fantasma btn-pequeno" onclick="sair()">Sair</button>
+</header>
+
+<main id="app"></main>
+<div id="toast" class="oculto"></div>
+
+<script>
+// ------------------------------------------------------------------
+// Utilidades
+// ------------------------------------------------------------------
+const $ = (s, el = document) => el.querySelector(s);
+const app = $("#app");
+const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtData = (iso) => { if (!iso) return "—"; const d = new Date(iso); return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" }) + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); };
+const fmtHora = (iso) => iso ? new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+const duracao = (a, b) => { if (!a) return "—"; const ms = (b ? new Date(b) : new Date()) - new Date(a); const m = Math.round(ms / 60000); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")}`; };
+
+function toast(t, ms = 2600) { const el = $("#toast"); el.textContent = t; el.classList.remove("oculto"); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add("oculto"), ms); }
+
+async function chamar(caminho, opcoes = {}) {
+  const r = await fetch(caminho, { credentials: "same-origin", headers: { "content-type": "application/json" }, ...opcoes });
+  if (r.status === 401 && !caminho.endsWith("/login")) { mostrarLogin(); throw new Error("Sessão encerrada."); }
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok || dados.ok === false) throw new Error(dados.erro || `Erro ${r.status}`);
+  return dados;
+}
+
+const ROTULO_STATUS = { ao_vivo: "Ao vivo", sala_de_espera: "Sala de espera", entrando: "Entrando", encerrada: "Offline", erro: "Erro" };
+function selo(status) {
+  if (status === "ao_vivo") return `<span class="selo selo-vivo"><span class="ponto"></span>Ao vivo</span>`;
+  if (status === "sala_de_espera") return `<span class="selo selo-espera"><span class="ponto"></span>Na sala de espera</span>`;
+  if (status === "entrando") return `<span class="selo selo-espera"><span class="ponto"></span>Entrando</span>`;
+  if (status === "erro") return `<span class="selo selo-erro"><span class="ponto"></span>Erro</span>`;
+  return `<span class="selo selo-offline"><span class="ponto"></span>Offline</span>`;
+}
+const ROTULO_DECISAO = { responder: "Respondida", professor: "Para o professor", ignorar: "Ignorada", modo_inativo: "Robô inativo", analisando: "Analisando", erro: "Erro", do_robo: "Mensagem do robô" };
+const decisaoHtml = (d) => `<span class="decisao d-${esc(d || "analisando")}">${esc(ROTULO_DECISAO[d] || d || "Analisando")}</span>`;
+
+// ------------------------------------------------------------------
+// Estado e rotas
+// ------------------------------------------------------------------
+let estado = { cursos: [], curso: null, sessoes: [], eventos: [], aba: "vivo", sessaoEscolhida: null, mensagens: [], filtro: "todas", mostrarArquivados: false };
+let relogio = null;
+
+function irPara(h) { if (location.hash === h) rota(); else location.hash = h; }
+window.addEventListener("hashchange", rota);
+
+async function rota() {
+  clearInterval(relogio);
+  const m = location.hash.match(/^#\/curso\/(\d+)(?:\/(\w+))?/);
+  try {
+    if (m) { estado.aba = m[2] || estado.aba || "vivo"; await abrirCurso(Number(m[1])); }
+    else await abrirLista();
+  } catch (e) { if (e.message !== "Sessão encerrada.") app.innerHTML = `<div class="aviso aviso-erro">${esc(e.message)}</div>`; }
+}
+
+// ------------------------------------------------------------------
+// Login
+// ------------------------------------------------------------------
+function mostrarLogin() {
+  clearInterval(relogio);
+  $("#topo").classList.add("oculto");
+  app.innerHTML = `
+    <form class="login cartao" id="form-login" autocomplete="on">
+      <div class="disco"><i></i></div>
+      <h1>Mentor ao vivo</h1>
+      <p>O robô de chat do Zoom dos cursos de Gino Terentim.</p>
+      <input type="text" name="username" value="painel" autocomplete="username" class="oculto">
+      <input class="campo" type="password" name="password" id="senha" placeholder="Senha do painel" autocomplete="current-password" required>
+      <div id="erro-login" class="aviso aviso-erro oculto" style="margin-top:12px"></div>
+      <button class="btn btn-principal" style="width:100%;justify-content:center;margin-top:14px">Entrar</button>
+    </form>`;
+  $("#senha").focus();
+  $("#form-login").onsubmit = async (ev) => {
+    ev.preventDefault();
+    try { await chamar("/api/login", { method: "POST", body: JSON.stringify({ senha: $("#senha").value }) }); $("#topo").classList.remove("oculto"); rota(); }
+    catch (e) { const el = $("#erro-login"); el.textContent = e.message; el.classList.remove("oculto"); }
+  };
+}
+async function sair() { await fetch("/api/logout", { method: "POST" }); mostrarLogin(); }
+
+// ------------------------------------------------------------------
+// Lista de cursos
+// ------------------------------------------------------------------
+async function abrirLista() {
+  const [{ cursos }, est] = await Promise.all([chamar("/api/cursos"), chamar("/api/estado")]);
+  $("#topo").classList.remove("oculto");
+  estado.cursos = cursos;
+  const vivos = cursos.filter((c) => c.sessao_aberta_status === "ao_vivo").length;
+  $("#selo-geral").innerHTML = vivos ? selo("ao_vivo") : "";
+  const faltam = Object.entries(est.chaves).filter(([, v]) => !v).map(([k]) => ({ recall: "RECALL_API_KEY", recall_webhook: "RECALL_WEBHOOK_SECRET", anthropic: "ANTHROPIC_API_KEY" }[k]));
+  const visiveis = cursos.filter((c) => estado.mostrarArquivados || !c.arquivado);
+  app.innerHTML = `
+    ${faltam.length ? `<div class="aviso aviso-erro">Faltam chaves na Cloudflare: ${faltam.join(", ")}.</div>` : ""}
+    <div class="cabecalho-pagina">
+      <div><h1>Cursos</h1><p>${vivos ? `${vivos} ao vivo agora.` : "Nenhum robô ao vivo neste momento."} Clique num curso para comandar o robô e ver a auditoria.</p></div>
+      <div class="espaco"></div>
+      <label style="font-size:14px;color:var(--suave);display:flex;gap:6px;align-items:center"><input type="checkbox" id="ver-arq" ${estado.mostrarArquivados ? "checked" : ""}> Mostrar arquivados</label>
+      <button class="btn btn-ouro" onclick="novoCurso()">+ Novo curso</button>
+    </div>
+    ${visiveis.length ? `<div class="grade">${visiveis.map(cartaoCurso).join("")}</div>` :
+      `<div class="cartao vazio">Nenhum curso ainda. Crie o primeiro em <b>+ Novo curso</b>.</div>`}`;
+  $("#ver-arq").onchange = (e) => { estado.mostrarArquivados = e.target.checked; abrirLista(); };
+  if (cursos.some((c) => c.sessao_aberta_id)) relogio = setInterval(() => { if (!document.hidden) abrirLista().catch(() => {}); }, 15000);
+}
+
+function cartaoCurso(c) {
+  const st = c.sessao_aberta_status || "encerrada";
+  return `
+    <div class="cartao cartao-curso ${st === "ao_vivo" ? "vivo" : ""}" onclick="irPara('#/curso/${c.id}')">
+      <div class="linha1"><span class="sigla">${esc(c.sigla)}</span><span class="modo modo-${esc(c.modo)}">${c.modo === "ativo" ? "Ativo" : "Inativo"}</span><span class="espaco"></span>${selo(st)}</div>
+      <h3>${esc(c.nome)}</h3>
+      <div class="robo">${esc(c.nome_robo)} · ${c.caderno_tamanho ? `caderno com ${Number(c.caderno_tamanho).toLocaleString("pt-BR")} caracteres` : "<b style='color:var(--vermelho)'>caderno vazio</b>"}${c.arquivado ? " · arquivado" : ""}</div>
+      <div class="numeros">
+        <div><b>${c.total_sessoes}</b><span>sessões</span></div>
+        <div><b>${c.respondidas}</b><span>respondidas</span></div>
+        <div><b>${c.para_professor}</b><span>para você</span></div>
+      </div>
+      <div class="ajuda">Última sessão: ${fmtData(c.ultima_sessao)}</div>
+    </div>`;
+}
+
+function novoCurso() {
+  const fundo = document.createElement("div");
+  fundo.className = "modal-fundo";
+  fundo.innerHTML = `
+    <form class="modal" id="form-novo">
+      <h2>Novo curso</h2>
+      <label class="rotulo">Nome do curso</label>
+      <input class="campo" name="nome" placeholder="Professional Scrum Product Owner" required>
+      <div class="form-grade" style="margin-top:14px">
+        <div><label class="rotulo">Sigla</label><input class="campo" name="sigla" placeholder="PSPO" required maxlength="20"></div>
+        <div><label class="rotulo">Nome do robô no Zoom</label><input class="campo" name="nome_robo" placeholder="Mentor PSPO (IA)"></div>
+      </div>
+      <label class="rotulo" style="margin-top:14px">Link da reunião do Zoom (pode ficar para depois)</label>
+      <input class="campo" name="zoom_link" placeholder="https://us02web.zoom.us/j/...">
+      <div class="linha-botoes" style="justify-content:flex-end;margin-top:18px">
+        <button type="button" class="btn" id="cancelar">Cancelar</button>
+        <button class="btn btn-principal">Criar curso</button>
+      </div>
+    </form>`;
+  document.body.appendChild(fundo);
+  const f = $("#form-novo");
+  f.sigla.oninput = () => { f.nome_robo.placeholder = `Mentor ${f.sigla.value.toUpperCase() || "PSPO"} (IA)`; };
+  $("#cancelar").onclick = () => fundo.remove();
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    try {
+      const dados = Object.fromEntries(new FormData(f));
+      if (!dados.nome_robo) delete dados.nome_robo;
+      if (!dados.zoom_link) delete dados.zoom_link;
+      const r = await chamar("/api/cursos", { method: "POST", body: JSON.stringify(dados) });
+      if (dados.zoom_link) await chamar(`/api/cursos/${r.id}`, { method: "PATCH", body: JSON.stringify({ zoom_link: dados.zoom_link }) }).catch((e) => toast(e.message, 5000));
+      fundo.remove(); irPara(`#/curso/${r.id}/caderno`);
+    } catch (e) { toast(e.message, 5000); }
+  };
+}
+
+// ------------------------------------------------------------------
+// Curso
+// ------------------------------------------------------------------
+async function abrirCurso(id) {
+  const d = await chamar(`/api/cursos/${id}`);
+  $("#topo").classList.remove("oculto");
+  estado.curso = d.curso; estado.sessoes = d.sessoes; estado.eventos = d.eventos;
+  if (estado._cursoAnterior !== id) { estado.mensagens = []; estado.filtro = "todas"; }
+  const aberta = d.sessoes.find((s) => ["entrando", "sala_de_espera", "ao_vivo"].includes(s.status));
+  if (!estado.sessaoEscolhida || !d.sessoes.some((s) => s.id === estado.sessaoEscolhida) || estado._cursoAnterior !== id) {
+    estado.sessaoEscolhida = (aberta || d.sessoes[0] || {}).id || null;
+  }
+  estado._cursoAnterior = id;
+  desenharCurso();
+  if (estado.sessaoEscolhida) await carregarMensagens();
+  relogio = setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const n = await chamar(`/api/cursos/${id}`);
+      const mudou = JSON.stringify(n.sessoes.map((s) => [s.id, s.status])) !== JSON.stringify(estado.sessoes.map((s) => [s.id, s.status])) || n.curso.modo !== estado.curso.modo;
+      estado.sessoes = n.sessoes; estado.eventos = n.eventos;
+      if (mudou) { estado.curso = n.curso; desenharCabecalhoCurso(); }
+      if (estado.aba === "vivo" || estado.aba === "auditoria") await carregarMensagens();
+    } catch {}
+  }, 4000);
+}
+
+function sessaoAberta() { return estado.sessoes.find((s) => ["entrando", "sala_de_espera", "ao_vivo"].includes(s.status)); }
+
+function desenharCurso() {
+  const c = estado.curso;
+  app.innerHTML = `
+    <button class="voltar" onclick="irPara('#/')">‹ Todos os cursos</button>
+    <div id="cab-curso"></div>
+    <div class="abas" id="abas"></div>
+    <div id="conteudo-aba"></div>`;
+  desenharCabecalhoCurso();
+  desenharAbas();
+}
+
+function desenharCabecalhoCurso() {
+  const c = estado.curso;
+  const aberta = sessaoAberta();
+  const st = aberta ? aberta.status : "encerrada";
+  $("#selo-geral").innerHTML = st === "ao_vivo" ? selo("ao_vivo") : "";
+  const ligado = c.modo === "ativo";
+  $("#cab-curso").innerHTML = `
+    <div class="titulo-curso"><span class="sigla">${esc(c.sigla)}</span><h1>${esc(c.nome)}</h1>${selo(st)}</div>
+    ${!c.caderno ? `<div class="aviso aviso-info">O caderno deste curso está vazio. Sem caderno, o robô não responde dúvidas de conteúdo: ele encaminha tudo para você. Carregue o caderno na aba <b>Caderno</b>.</div>` : ""}
+    <div class="comando">
+      <div class="cartao">
+        <div class="interruptor">
+          <button class="chave ${ligado ? "ligada" : ""}" id="chave-modo" aria-label="Ativar ou desativar o robô"></button>
+          <div>
+            <h2>${ligado ? "Ativo: o robô responde" : "Inativo: você responde"}</h2>
+            <p>${ligado ? "Ele lê o chat e responde às dúvidas de conteúdo com base no caderno." : "Ele fica na reunião só registrando o chat, sem responder."}</p>
+          </div>
+        </div>
+      </div>
+      <div class="cartao">
+        <label class="rotulo">Reunião do Zoom</label>
+        <div class="linha-link">
+          <input class="campo" id="zoom-link" placeholder="https://us02web.zoom.us/j/..." value="${esc(c.zoom_link || "")}">
+          <button class="btn" id="salvar-link">Salvar</button>
+        </div>
+        <div class="linha-botoes">
+          ${aberta
+            ? `<button class="btn btn-perigo" id="tirar">Tirar o robô da reunião</button><span class="ajuda" style="margin:0;align-self:center">${esc(c.nome_robo)} · ${ROTULO_STATUS[st] || st} há ${duracao(aberta.inicio)}${st === "sala_de_espera" ? " · admita o robô no Zoom" : ""}</span>`
+            : `<button class="btn btn-principal" id="colocar">Colocar o robô na reunião</button><span class="ajuda" style="margin:0;align-self:center">Ele entra como “${esc(c.nome_robo)}”.</span>`}
+        </div>
+      </div>
+    </div>`;
+  $("#chave-modo").onclick = async () => {
+    const novo = c.modo === "ativo" ? "inativo" : "ativo";
+    try { await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify({ modo: novo }) }); c.modo = novo; desenharCabecalhoCurso(); toast(novo === "ativo" ? "Robô ativo: ele responde no chat." : "Robô inativo: só registra."); }
+    catch (e) { toast(e.message, 5000); }
+  };
+  $("#salvar-link").onclick = async () => {
+    const v = $("#zoom-link").value.trim();
+    try { await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify({ zoom_link: v }) }); c.zoom_link = v; toast("Link salvo."); }
+    catch (e) { toast(e.message, 6000); }
+  };
+  if ($("#colocar")) $("#colocar").onclick = async (ev) => {
+    ev.target.disabled = true; ev.target.textContent = "Enviando o robô...";
+    try {
+      const r = await chamar(`/api/cursos/${c.id}/entrar`, { method: "POST", body: JSON.stringify({ zoom_link: $("#zoom-link").value.trim() }) });
+      estado.sessaoEscolhida = r.sessao_id; toast("Robô a caminho. Se a reunião tiver sala de espera, admita-o no Zoom.", 6000);
+      await abrirCurso(c.id);
+    } catch (e) { toast(e.message, 8000); ev.target.disabled = false; ev.target.textContent = "Colocar o robô na reunião"; }
+  };
+  if ($("#tirar")) $("#tirar").onclick = async (ev) => {
+    ev.target.disabled = true;
+    try { await chamar(`/api/sessoes/${aberta.id}/sair`, { method: "POST" }); toast("Robô retirado da reunião."); await abrirCurso(c.id); }
+    catch (e) { toast(e.message, 6000); ev.target.disabled = false; }
+  };
+}
+
+const ABAS = [["vivo", "Conversa"], ["auditoria", "Auditoria"], ["caderno", "Caderno"], ["config", "Configuração"], ["eventos", "Registro"]];
+function desenharAbas() {
+  const pend = estado.mensagens.filter((m) => m.decisao === "professor").length;
+  $("#abas").innerHTML = ABAS.map(([k, t]) => `<button class="aba ${estado.aba === k ? "atual" : ""}" data-aba="${k}">${t}${k === "vivo" && pend ? `<span class="contador">${pend} para você</span>` : ""}</button>`).join("");
+  $("#abas").querySelectorAll(".aba").forEach((b) => (b.onclick = () => { estado.aba = b.dataset.aba; history.replaceState(null, "", `#/curso/${estado.curso.id}/${estado.aba}`); desenharAbas(); }));
+  const alvo = $("#conteudo-aba");
+  if (estado.aba === "vivo") desenharConversa(alvo);
+  else if (estado.aba === "auditoria") desenharAuditoria(alvo);
+  else if (estado.aba === "caderno") desenharCaderno(alvo);
+  else if (estado.aba === "config") desenharConfig(alvo);
+  else desenharEventos(alvo);
+}
+
+async function carregarMensagens() {
+  if (!estado.sessaoEscolhida) { estado.mensagens = []; return; }
+  const d = await chamar(`/api/sessoes/${estado.sessaoEscolhida}/mensagens`);
+  const antes = JSON.stringify(estado.mensagens.map((m) => [m.id, m.decisao]));
+  estado.mensagens = d.mensagens;
+  if (!$("#conteudo-aba")) return;
+  if (antes !== JSON.stringify(estado.mensagens.map((m) => [m.id, m.decisao])) && (estado.aba === "vivo" || estado.aba === "auditoria")) desenharAbas();
+}
+
+// Conversa
+function desenharConversa(alvo) {
+  const s = estado.sessoes.find((x) => x.id === estado.sessaoEscolhida);
+  if (!s) { alvo.innerHTML = `<div class="cartao vazio">Nenhuma sessão ainda. Cadastre o link do Zoom e clique em <b>Colocar o robô na reunião</b>.</div>`; return; }
+  const feed = $("#feed");
+  const estavaNoFim = !feed || feed.scrollTop + feed.clientHeight >= feed.scrollHeight - 30;
+  alvo.innerHTML = `
+    <div class="ajuda" style="margin:0 0 10px">Sessão de ${fmtData(s.inicio)} · ${selo(s.status)} · ${estado.mensagens.length} mensagens.
+      ${estado.sessoes.length > 1 ? `Outras sessões estão na aba Auditoria.` : ""}</div>
+    <div class="feed" id="feed">${estado.mensagens.length ? estado.mensagens.map(cartaoMensagem).join("") : `<div class="vazio">Ainda não há mensagens no chat desta sessão.</div>`}</div>`;
+  const novo = $("#feed");
+  if (estavaNoFim) novo.scrollTop = novo.scrollHeight;
+}
+
+function cartaoMensagem(m) {
+  return `
+    <div class="msg ${m.decisao === "do_robo" ? "do_robo" : ""}">
+      <div class="cab"><span class="autor">${esc(m.autor || "Participante")}</span>${m.autor_anfitriao ? "<span>(anfitrião)</span>" : ""}
+        ${m.destino && !/everyone|todos/i.test(m.destino) ? `<span>· privada para o robô</span>` : ""}
+        <span>· ${fmtHora(m.recebida_em)}</span><span class="espaco"></span>${decisaoHtml(m.decisao)}</div>
+      <div class="texto">${esc(m.texto)}</div>
+      ${m.resposta ? `<div class="resposta"><div class="quem">${esc(estado.curso.nome_robo)} · ${m.resposta_para === "privado" ? "em privado" : "para todos"} · ${fmtHora(m.resposta_em)}</div>${esc(m.resposta)}</div>` : ""}
+      ${m.motivo && m.decisao !== "responder" ? `<div class="motivo">Motivo: ${esc(m.motivo)}</div>` : ""}
+      ${m.erro ? `<div class="motivo" style="color:var(--vermelho)">Erro: ${esc(m.erro)}</div>` : ""}
+    </div>`;
+}
+
+// Auditoria
+function desenharAuditoria(alvo) {
+  const filtros = [["todas", "Todas"], ["responder", "Respondidas"], ["professor", "Para o professor"], ["ignorar", "Ignoradas"], ["modo_inativo", "Robô inativo"], ["erro", "Erros"]];
+  const lista = estado.mensagens.filter((m) => estado.filtro === "todas" ? m.decisao !== "do_robo" : m.decisao === estado.filtro);
+  alvo.innerHTML = `
+    <div class="cartao" style="padding:0;margin-bottom:16px">
+      <div class="tabela-rolagem" style="max-height:260px;border:none">
+        <table><thead><tr><th>Sessão</th><th>Início</th><th>Duração</th><th>Estado</th><th>Mensagens</th><th>Respondidas</th><th>Para você</th></tr></thead>
+        <tbody>${estado.sessoes.map((s) => `
+          <tr class="clicavel ${s.id === estado.sessaoEscolhida ? "escolhida" : ""}" data-id="${s.id}">
+            <td>#${s.id}</td><td>${fmtData(s.inicio)}</td><td>${duracao(s.inicio, s.fim)}</td><td>${selo(s.status)}</td>
+            <td>${s.total_mensagens}</td><td>${s.respondidas}</td><td>${s.para_professor}</td></tr>`).join("") || `<tr><td colspan="7" class="vazio">Nenhuma sessão ainda.</td></tr>`}
+        </tbody></table>
+      </div>
+    </div>
+    ${estado.sessaoEscolhida ? `
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div class="filtros">${filtros.map(([k, t]) => `<button class="filtro ${estado.filtro === k ? "atual" : ""}" data-f="${k}">${t}</button>`).join("")}</div>
+        <span class="espaco"></span>
+        <a class="btn btn-pequeno" href="/api/sessoes/${estado.sessaoEscolhida}/auditoria.csv">Baixar planilha (CSV)</a>
+      </div>
+      <div class="tabela-rolagem">
+        <table><thead><tr><th>Hora</th><th>Quem</th><th>Mensagem</th><th>Decisão</th><th>Resposta do robô</th><th>Modelo · tokens</th></tr></thead>
+        <tbody>${lista.map((m) => `
+          <tr><td class="mono">${fmtHora(m.recebida_em)}</td><td><b>${esc(m.autor || "")}</b>${m.destino && !/everyone|todos/i.test(m.destino) ? "<br><small>privada</small>" : ""}</td>
+          <td>${esc(m.texto)}</td><td>${decisaoHtml(m.decisao)}${m.motivo ? `<div class="ajuda">${esc(m.motivo)}</div>` : ""}${m.erro ? `<div class="ajuda" style="color:var(--vermelho)">${esc(m.erro)}</div>` : ""}</td>
+          <td>${esc(m.resposta || "")}${m.resposta_em ? `<div class="ajuda">${fmtHora(m.resposta_em)} · ${m.resposta_para === "privado" ? "privado" : "para todos"}</div>` : ""}</td>
+          <td class="mono">${esc(m.modelo || "")}${m.tokens_entrada ? `<br>${m.tokens_entrada} / ${m.tokens_saida}` : ""}</td></tr>`).join("") || `<tr><td colspan="6" class="vazio">Nada neste filtro.</td></tr>`}
+        </tbody></table>
+      </div>` : ""}`;
+  alvo.querySelectorAll("tr.clicavel").forEach((tr) => (tr.onclick = async () => { estado.sessaoEscolhida = Number(tr.dataset.id); await carregarMensagens(); desenharAbas(); }));
+  alvo.querySelectorAll(".filtro").forEach((b) => (b.onclick = () => { estado.filtro = b.dataset.f; desenharAbas(); }));
+}
+
+// Caderno
+function desenharCaderno(alvo) {
+  const c = estado.curso;
+  alvo.innerHTML = `
+    <div class="cartao">
+      <p style="margin-top:0">O caderno é tudo o que o robô sabe sobre o curso: conceitos, método, termos, regras e respostas às dúvidas mais comuns. O robô só responde o que o caderno sustenta. O resto, ele encaminha para você.</p>
+      <div class="linha-botoes" style="margin:0 0 12px">
+        <label class="btn btn-pequeno">Acrescentar arquivos de texto (.md, .txt)<input type="file" id="arquivos" accept=".md,.txt,.csv,.json,text/*" multiple class="oculto"></label>
+        <span class="ajuda" style="margin:0;align-self:center">Para PDF, slides ou livros, peça a Claude no chat: ela escreve o caderno e carrega aqui.</span>
+      </div>
+      <textarea class="campo" id="caderno" style="min-height:52vh" placeholder="# Caderno do curso&#10;&#10;## Conceitos&#10;...">${esc(c.caderno || "")}</textarea>
+      <div style="display:flex;align-items:center;gap:10px;margin-top:10px">
+        <span class="ajuda" id="tamanho" style="margin:0"></span><span class="espaco"></span>
+        <button class="btn btn-principal" id="salvar-caderno">Salvar caderno</button>
+      </div>
+    </div>`;
+  const ta = $("#caderno");
+  const mostrarTamanho = () => { $("#tamanho").textContent = `${ta.value.length.toLocaleString("pt-BR")} caracteres${c.caderno_atualizado_em ? " · salvo em " + fmtData(c.caderno_atualizado_em) : ""}${ta.value.length > 200000 ? " · grande: as respostas ficam mais lentas e caras" : ""}`; };
+  ta.oninput = mostrarTamanho; mostrarTamanho();
+  $("#arquivos").onchange = async (ev) => {
+    for (const f of ev.target.files) { const t = await f.text(); ta.value += `${ta.value ? "\n\n" : ""}<!-- Arquivo: ${f.name} -->\n${t}`; }
+    mostrarTamanho(); toast("Arquivos acrescentados. Confira e clique em Salvar caderno.", 4000);
+  };
+  $("#salvar-caderno").onclick = async () => {
+    try { await chamar(`/api/cursos/${c.id}/caderno`, { method: "PUT", body: JSON.stringify({ caderno: ta.value }) }); c.caderno = ta.value; c.caderno_atualizado_em = new Date().toISOString(); mostrarTamanho(); toast("Caderno salvo. O robô já usa esta versão."); }
+    catch (e) { toast(e.message, 6000); }
+  };
+}
+
+// Configuração
+function desenharConfig(alvo) {
+  const c = estado.curso;
+  alvo.innerHTML = `
+    <form class="cartao" id="form-config">
+      <div class="form-grade">
+        <div class="inteiro"><label class="rotulo">Nome do curso</label><input class="campo" name="nome" value="${esc(c.nome)}"></div>
+        <div><label class="rotulo">Sigla</label><input class="campo" name="sigla" value="${esc(c.sigla)}"></div>
+        <div><label class="rotulo">Nome do robô no Zoom</label><input class="campo" name="nome_robo" value="${esc(c.nome_robo)}"><div class="ajuda">Vale a partir da próxima entrada na reunião.</div></div>
+        <div class="inteiro"><label class="rotulo">Mensagem que o robô publica ao entrar</label>
+          <textarea class="campo" name="mensagem_entrada" style="min-height:90px;font-family:inherit;font-size:14px" placeholder="Em branco: usa a mensagem padrão.">${esc(c.mensagem_entrada || "")}</textarea></div>
+        <div><label class="rotulo">Modelo</label>
+          <select class="campo" name="modelo">
+            ${[["claude-sonnet-5-5", "Claude Sonnet 5.5 (rápido, padrão)"], ["claude-opus-5-5", "Claude Opus 5.5 (respostas mais finas)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (mais econômico)"]]
+              .map(([v, t]) => `<option value="${v}" ${c.modelo === v ? "selected" : ""}>${t}</option>`).join("")}
+          </select></div>
+        <div><label class="rotulo">Dúvidas fora do caderno</label>
+          <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="avisar_professor" ${c.avisar_professor ? "checked" : ""}> O robô avisa no chat que vai deixar para você</label>
+          <div class="ajuda">Desmarcado, ele fica em silêncio e só marca a pergunta para você no painel.</div></div>
+        <div class="inteiro" style="display:flex;gap:10px;align-items:center;border-top:1px solid var(--linha);padding-top:14px">
+          <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" name="arquivado" ${c.arquivado ? "checked" : ""}> Arquivar este curso (some da lista principal, mas o histórico fica)</label>
+          <span class="espaco"></span><button class="btn btn-principal">Salvar configuração</button>
+        </div>
+      </div>
+    </form>`;
+  $("#form-config").onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const dados = { nome: f.nome.value, sigla: f.sigla.value, nome_robo: f.nome_robo.value, mensagem_entrada: f.mensagem_entrada.value, modelo: f.modelo.value, avisar_professor: f.avisar_professor.checked, arquivado: f.arquivado.checked };
+    try { await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify(dados) }); toast("Configuração salva."); await abrirCurso(c.id); }
+    catch (e) { toast(e.message, 6000); }
+  };
+}
+
+// Registro de eventos
+function desenharEventos(alvo) {
+  const ROT = { curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião" };
+  alvo.innerHTML = `<div class="cartao"><ul class="eventos">${estado.eventos.map((e) => `<li><span class="mono">${fmtData(e.criado_em)}</span> · <b>${esc(ROT[e.tipo] || e.tipo)}</b>${e.detalhe ? ` · <span class="ajuda">${esc(e.detalhe)}</span>` : ""}</li>`).join("") || `<li class="vazio">Sem eventos.</li>`}</ul></div>`;
+}
+
+// Início
+rota();
+</script>
+</body>
+</html>

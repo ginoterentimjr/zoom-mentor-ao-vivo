@@ -1,0 +1,810 @@
+// Mentor ao vivo: robô de chat do Zoom para os cursos de Gino Terentim.
+// Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
+// a Claude decide se responde, com base no caderno de cada curso.
+
+const VERSAO = "1.0.0";
+const MODELO_PADRAO = "claude-sonnet-5-5";
+const MAX_RESPOSTA = 1500; // caracteres por mensagem no chat (o Zoom aceita 4096)
+const HISTORICO_CHAT = 20; // mensagens recentes enviadas como contexto
+
+// ---------------------------------------------------------------------------
+// Banco
+// ---------------------------------------------------------------------------
+
+const ESQUEMA = [
+  `CREATE TABLE IF NOT EXISTS cursos (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     nome TEXT NOT NULL,
+     sigla TEXT NOT NULL,
+     nome_robo TEXT NOT NULL,
+     zoom_link TEXT,
+     modo TEXT NOT NULL DEFAULT 'inativo',
+     modelo TEXT NOT NULL DEFAULT '${MODELO_PADRAO}',
+     mensagem_entrada TEXT,
+     avisar_professor INTEGER NOT NULL DEFAULT 1,
+     caderno TEXT NOT NULL DEFAULT '',
+     caderno_atualizado_em TEXT,
+     arquivado INTEGER NOT NULL DEFAULT 0,
+     criado_em TEXT NOT NULL
+   )`,
+  `CREATE TABLE IF NOT EXISTS sessoes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     curso_id INTEGER NOT NULL,
+     bot_id TEXT,
+     zoom_link TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'entrando',
+     status_codigo TEXT,
+     sincronizado_em INTEGER,
+     inicio TEXT NOT NULL,
+     fim TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_sessoes_curso ON sessoes(curso_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_sessoes_bot ON sessoes(bot_id)`,
+  `CREATE TABLE IF NOT EXISTS mensagens (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     sessao_id INTEGER NOT NULL,
+     curso_id INTEGER NOT NULL,
+     chave TEXT UNIQUE,
+     autor TEXT,
+     autor_id TEXT,
+     autor_anfitriao INTEGER,
+     destino TEXT,
+     texto TEXT NOT NULL,
+     recebida_em TEXT NOT NULL,
+     modo TEXT,
+     decisao TEXT,
+     motivo TEXT,
+     resposta TEXT,
+     resposta_para TEXT,
+     resposta_em TEXT,
+     modelo TEXT,
+     tokens_entrada INTEGER,
+     tokens_saida INTEGER,
+     erro TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_mensagens_sessao ON mensagens(sessao_id, id)`,
+  `CREATE TABLE IF NOT EXISTS eventos (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     curso_id INTEGER,
+     sessao_id INTEGER,
+     tipo TEXT NOT NULL,
+     detalhe TEXT,
+     criado_em TEXT NOT NULL
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_eventos_curso ON eventos(curso_id, id)`,
+];
+
+let esquemaPronto = false;
+async function garantirEsquema(env) {
+  if (esquemaPronto) return;
+  await env.DB.batch(ESQUEMA.map((sql) => env.DB.prepare(sql)));
+  esquemaPronto = true;
+}
+
+const agora = () => new Date().toISOString();
+
+async function registrarEvento(env, cursoId, sessaoId, tipo, detalhe) {
+  await env.DB.prepare(
+    "INSERT INTO eventos (curso_id, sessao_id, tipo, detalhe, criado_em) VALUES (?, ?, ?, ?, ?)"
+  )
+    .bind(cursoId ?? null, sessaoId ?? null, tipo, detalhe ? String(detalhe).slice(0, 2000) : null, agora())
+    .run();
+}
+
+// ---------------------------------------------------------------------------
+// Utilidades
+// ---------------------------------------------------------------------------
+
+const json = (dados, status = 200, cabecalhos = {}) =>
+  new Response(JSON.stringify(dados), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...cabecalhos },
+  });
+
+const erro = (mensagem, status = 400) => json({ ok: false, erro: mensagem }, status);
+
+const enc = new TextEncoder();
+
+function base64ParaBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function bytesParaBase64(bytes) {
+  let bin = "";
+  for (const b of new Uint8Array(bytes)) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+function bytesParaBase64Url(bytes) {
+  return bytesParaBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function iguaisTempoConstante(a, b) {
+  if (a.length !== b.length) return false;
+  let dif = 0;
+  for (let i = 0; i < a.length; i++) dif |= a[i] ^ b[i];
+  return dif === 0;
+}
+
+async function hmac(chaveBytes, texto) {
+  const chave = await crypto.subtle.importKey("raw", chaveBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  return new Uint8Array(await crypto.subtle.sign("HMAC", chave, enc.encode(texto)));
+}
+
+async function sha256Hex(texto) {
+  const d = await crypto.subtle.digest("SHA-256", enc.encode(texto));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+// A casa não usa travessão: troca por vírgula.
+function limparTexto(t) {
+  return String(t || "")
+    .replace(/\s*[—–]\s*/g, ", ")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .trim();
+}
+
+// ---------------------------------------------------------------------------
+// Verificação das chamadas da Recall (cabeçalhos webhook-* ou svix-*)
+// ---------------------------------------------------------------------------
+
+async function verificarRecall(request, corpo, segredo) {
+  if (!segredo || !segredo.startsWith("whsec_")) return false;
+  const h = request.headers;
+  const id = h.get("webhook-id") || h.get("svix-id");
+  const ts = h.get("webhook-timestamp") || h.get("svix-timestamp");
+  const assinatura = h.get("webhook-signature") || h.get("svix-signature");
+  if (!id || !ts || !assinatura) return false;
+  // Rejeita chamadas com mais de 10 minutos de diferença.
+  const segundos = Number(ts);
+  if (!Number.isFinite(segundos) || Math.abs(Date.now() / 1000 - segundos) > 600) return false;
+  const esperado = await hmac(base64ParaBytes(segredo.slice(6)), `${id}.${ts}.${corpo}`);
+  return assinatura.split(" ").some((entrada) => {
+    const [versao, sig] = entrada.split(",");
+    if (versao !== "v1" || !sig) return false;
+    try {
+      return iguaisTempoConstante(base64ParaBytes(sig), esperado);
+    } catch {
+      return false;
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Sessão do painel (cookie assinado com a própria senha do painel)
+// ---------------------------------------------------------------------------
+
+const COOKIE = "mentor_sessao";
+const DURACAO_SESSAO = 90 * 24 * 3600; // 90 dias
+
+async function criarToken(env) {
+  const exp = Math.floor(Date.now() / 1000) + DURACAO_SESSAO;
+  const sig = await hmac(enc.encode(env.PAINEL_SENHA), `painel.${exp}`);
+  return `${exp}.${bytesParaBase64Url(sig)}`;
+}
+
+async function tokenValido(env, token) {
+  if (!token || !env.PAINEL_SENHA) return false;
+  const [expTxt, sig] = token.split(".");
+  const exp = Number(expTxt);
+  if (!Number.isFinite(exp) || exp < Date.now() / 1000) return false;
+  const esperado = bytesParaBase64Url(await hmac(enc.encode(env.PAINEL_SENHA), `painel.${exp}`));
+  return iguaisTempoConstante(enc.encode(sig || ""), enc.encode(esperado));
+}
+
+function lerCookie(request, nome) {
+  const c = request.headers.get("cookie") || "";
+  for (const parte of c.split(";")) {
+    const [k, ...v] = parte.trim().split("=");
+    if (k === nome) return v.join("=");
+  }
+  return null;
+}
+
+async function autenticado(request, env) {
+  return tokenValido(env, lerCookie(request, COOKIE));
+}
+
+// ---------------------------------------------------------------------------
+// Recall.ai
+// ---------------------------------------------------------------------------
+
+function baseRecall(env) {
+  return `https://${env.RECALL_REGION || "us-east-1"}.recall.ai/api/v1`;
+}
+
+async function recall(env, caminho, opcoes = {}) {
+  const resp = await fetch(`${baseRecall(env)}${caminho}`, {
+    ...opcoes,
+    headers: {
+      Authorization: `Token ${env.RECALL_API_KEY}`,
+      "content-type": "application/json",
+      accept: "application/json",
+      ...(opcoes.headers || {}),
+    },
+  });
+  const texto = await resp.text();
+  let dados = null;
+  try {
+    dados = texto ? JSON.parse(texto) : null;
+  } catch {
+    dados = { bruto: texto };
+  }
+  if (!resp.ok) {
+    const e = new Error(`Recall ${resp.status}: ${texto.slice(0, 500)}`);
+    e.status = resp.status;
+    throw e;
+  }
+  return dados;
+}
+
+function mensagemEntradaPadrao(curso) {
+  return (
+    `Olá! Eu sou o ${curso.nome_robo}, um assistente de inteligência artificial do Gino Terentim neste curso. ` +
+    `Respondo aqui no chat dúvidas sobre o conteúdo. As mensagens do chat ficam registradas para acompanhamento do professor.`
+  );
+}
+
+async function colocarRoboNaReuniao(env, origem, curso, zoomLink) {
+  const urlWebhook = `${origem}/webhook/recall/`;
+  const corpo = {
+    meeting_url: zoomLink,
+    bot_name: curso.nome_robo,
+    metadata: { curso_id: String(curso.id), app: "zoom-mentor-ao-vivo" },
+    recording_config: {
+      participant_events: {},
+      retention: null,
+      realtime_endpoints: [
+        { type: "webhook", url: urlWebhook, events: ["participant_events.chat_message"] },
+      ],
+    },
+    chat: {
+      on_bot_join: {
+        send_to: "everyone",
+        message: limparTexto(curso.mensagem_entrada || mensagemEntradaPadrao(curso)).slice(0, 4000),
+      },
+    },
+  };
+  return recall(env, "/bot/", { method: "POST", body: JSON.stringify(corpo) });
+}
+
+async function enviarNoChat(env, botId, para, texto) {
+  const partes = dividirMensagem(limparTexto(texto), MAX_RESPOSTA);
+  for (const parte of partes) {
+    await recall(env, `/bot/${botId}/send_chat_message/`, {
+      method: "POST",
+      body: JSON.stringify({ to: para, message: parte }),
+    });
+  }
+}
+
+function dividirMensagem(texto, limite) {
+  if (texto.length <= limite) return [texto];
+  const partes = [];
+  let resto = texto;
+  while (resto.length > limite) {
+    let corte = resto.lastIndexOf("\n", limite);
+    if (corte < limite * 0.5) corte = resto.lastIndexOf(". ", limite) + 1;
+    if (corte < limite * 0.5) corte = limite;
+    partes.push(resto.slice(0, corte).trim());
+    resto = resto.slice(corte).trim();
+  }
+  if (resto) partes.push(resto);
+  return partes;
+}
+
+// Traduz o código da Recall para o estado que o painel mostra.
+function statusDoCodigo(codigo) {
+  const c = String(codigo || "").replace(/^bot\./, "");
+  if (["in_call_recording", "in_call_not_recording", "recording_permission_allowed", "recording_permission_denied"].includes(c))
+    return "ao_vivo";
+  if (c === "in_waiting_room") return "sala_de_espera";
+  if (c === "joining_call" || c === "ready") return "entrando";
+  if (["call_ended", "done", "analysis_done", "media_expired"].includes(c)) return "encerrada";
+  if (c === "fatal") return "erro";
+  return null;
+}
+
+async function atualizarStatusSessao(env, sessao, codigo, subCodigo) {
+  const status = statusDoCodigo(codigo);
+  if (!status || sessao.status === status) return sessao.status;
+  if (sessao.status === "encerrada" || sessao.status === "erro") return sessao.status; // estados finais
+  const fim = status === "encerrada" || status === "erro" ? agora() : null;
+  await env.DB.prepare("UPDATE sessoes SET status = ?, status_codigo = ?, fim = COALESCE(fim, ?) WHERE id = ?")
+    .bind(status, [codigo, subCodigo].filter(Boolean).join(" / "), fim, sessao.id)
+    .run();
+  await registrarEvento(env, sessao.curso_id, sessao.id, "status", `${codigo}${subCodigo ? " / " + subCodigo : ""}`);
+  return status;
+}
+
+// Consulta direta à Recall, usada pelo painel quando uma sessão aberta ficou sem notícia.
+async function sincronizarSessao(env, sessao, forcar = false) {
+  if (!sessao.bot_id || ["encerrada", "erro"].includes(sessao.status)) return sessao.status;
+  // A Recall pede para não consultar o robô o tempo todo: no máximo uma vez por minuto.
+  const agoraMs = Date.now();
+  if (!forcar && sessao.sincronizado_em && agoraMs - sessao.sincronizado_em < 60000) return sessao.status;
+  await env.DB.prepare("UPDATE sessoes SET sincronizado_em = ? WHERE id = ?").bind(agoraMs, sessao.id).run();
+  try {
+    const bot = await recall(env, `/bot/${sessao.bot_id}/`);
+    const mudancas = bot?.status_changes || [];
+    const ultimo = mudancas[mudancas.length - 1];
+    const codigo = ultimo?.code || bot?.status?.code || bot?.status;
+    if (codigo) return atualizarStatusSessao(env, sessao, codigo, ultimo?.sub_code);
+  } catch (e) {
+    if (e.status === 404) {
+      await atualizarStatusSessao(env, sessao, "done", "bot_nao_encontrado");
+      return "encerrada";
+    }
+  }
+  return sessao.status;
+}
+
+// ---------------------------------------------------------------------------
+// Cérebro: a Claude decide se responde e escreve a resposta
+// ---------------------------------------------------------------------------
+
+function instrucoesFixas(curso) {
+  return `Você é o ${curso.nome_robo}, assistente de inteligência artificial do curso "${curso.nome}" (${curso.sigla}), conduzido por Gino Terentim (Rethinking Learning). Você está dentro de uma reunião do Zoom e lê o chat da turma.
+
+Seu trabalho: identificar dúvidas sobre o conteúdo do curso e respondê-las com base no CADERNO DO CURSO, que vem a seguir. Você não conduz a aula, não interrompe a conversa da turma e não comenta mensagens que não são dúvidas.
+
+Para cada mensagem nova, escolha uma decisão:
+- "responder": a mensagem traz uma dúvida, um pedido de explicação ou uma pergunta sobre o conteúdo, e o caderno sustenta uma resposta correta. Também responda quando alguém chamar você pelo nome com uma pergunta de conteúdo.
+- "ignorar": cumprimentos, agradecimentos, comentários, piadas, conversa entre participantes, respostas a perguntas do professor, avisos de áudio e vídeo, mensagens do próprio professor que não são perguntas para você.
+- "professor": dúvida de conteúdo que o caderno não cobre com segurança, dúvida sobre avaliação, nota, certificado, prova, prazo, pagamento, inscrição, acesso, ou qualquer assunto pessoal, jurídico, trabalhista ou de saúde. Nesses casos, você não inventa.
+
+Como escrever a resposta (só quando a decisão for "responder"):
+- Português do Brasil, tratando a pessoa por "você" e pelo primeiro nome.
+- De duas a cinco frases, diretas, em registro executivo e acolhedor. Texto simples, sem markdown, sem títulos e sem listas longas.
+- Use a terminologia exata do caderno. Quando ajudar, termine com uma pergunta curta que faça a pessoa pensar na aplicação.
+- Nunca use travessão. Evite a construção "não é X, é Y".
+- Nunca invente fatos, números, páginas ou citações. Se o caderno não sustentar a resposta, a decisão é "professor".
+- Não cite o que outro participante escreveu, a não ser que a própria pergunta faça referência a isso.
+- Se a mensagem tiver várias dúvidas, responda à principal.
+
+Responda SOMENTE com um objeto JSON, sem texto antes ou depois:
+{"decisao": "responder" | "ignorar" | "professor", "motivo": "uma frase curta para a auditoria", "resposta": "texto para o chat ou vazio"}`;
+}
+
+async function decidirEResponder(env, curso, historico, msg) {
+  const linhas = historico
+    .map((m) => `[${m.recebida_em.slice(11, 16)}] ${m.autor || "Participante"}${m.autor_anfitriao ? " (anfitrião)" : ""}: ${m.texto}` +
+      (m.resposta ? `\n[${(m.resposta_em || m.recebida_em).slice(11, 16)}] ${curso.nome_robo}: ${m.resposta}` : ""))
+    .join("\n");
+
+  const pedido =
+    (linhas ? `Conversa recente no chat (para contexto):\n${linhas}\n\n` : "") +
+    `MENSAGEM NOVA para decidir:\n${msg.autor || "Participante"}${msg.autor_anfitriao ? " (anfitrião)" : ""}` +
+    `${msg.destino && !/everyone|todos/i.test(msg.destino) ? " (mensagem privada para você)" : ""}: ${msg.texto}`;
+
+  const corpo = {
+    model: curso.modelo || env.MODELO || MODELO_PADRAO,
+    max_tokens: 700,
+    system: [
+      { type: "text", text: instrucoesFixas(curso) },
+      {
+        type: "text",
+        text: `CADERNO DO CURSO\n\n${curso.caderno || "(O caderno ainda está vazio. Nesse caso, a decisão para qualquer dúvida de conteúdo é \"professor\".)"}`,
+        cache_control: { type: "ephemeral" },
+      },
+    ],
+    messages: [{ role: "user", content: pedido }],
+  };
+
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: {
+      "x-api-key": env.ANTHROPIC_API_KEY,
+      "anthropic-version": "2023-06-01",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(corpo),
+  });
+  const dados = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(`Claude ${resp.status}: ${JSON.stringify(dados).slice(0, 500)}`);
+
+  const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+  const inicio = texto.indexOf("{");
+  const fim = texto.lastIndexOf("}");
+  let saida;
+  try {
+    saida = JSON.parse(texto.slice(inicio, fim + 1));
+  } catch {
+    throw new Error(`Resposta fora do formato: ${texto.slice(0, 300)}`);
+  }
+  const decisao = ["responder", "ignorar", "professor"].includes(saida.decisao) ? saida.decisao : "ignorar";
+  return {
+    decisao,
+    motivo: String(saida.motivo || "").slice(0, 300),
+    resposta: decisao === "responder" ? limparTexto(saida.resposta) : "",
+    modelo: dados.model || corpo.model,
+    tokensEntrada: (dados.usage?.input_tokens || 0) + (dados.usage?.cache_read_input_tokens || 0) + (dados.usage?.cache_creation_input_tokens || 0),
+    tokensSaida: dados.usage?.output_tokens || 0,
+  };
+}
+
+function primeiroNome(nome) {
+  return String(nome || "").trim().split(/\s+/)[0] || "";
+}
+
+async function processarMensagem(env, mensagemId) {
+  const msg = await env.DB.prepare("SELECT * FROM mensagens WHERE id = ?").bind(mensagemId).first();
+  if (!msg) return;
+  const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(msg.sessao_id).first();
+  const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(msg.curso_id).first();
+  if (!sessao || !curso) return;
+
+  const { results: historico } = await env.DB.prepare(
+    "SELECT * FROM (SELECT * FROM mensagens WHERE sessao_id = ? AND id < ? ORDER BY id DESC LIMIT ?) ORDER BY id"
+  )
+    .bind(sessao.id, msg.id, HISTORICO_CHAT)
+    .all();
+
+  try {
+    const r = await decidirEResponder(env, curso, historico, msg);
+    const privada = msg.destino && !/everyone|todos/i.test(msg.destino);
+    const para = privada && msg.autor_id ? String(msg.autor_id) : "everyone";
+    let resposta = r.resposta;
+
+    if (r.decisao === "professor" && curso.avisar_professor) {
+      const nome = primeiroNome(msg.autor);
+      resposta = `${nome ? nome + ", boa" : "Boa"} pergunta! Vou deixar essa para o Gino responder.`;
+    }
+
+    // Confere de novo o modo: o professor pode ter desligado o robô enquanto a Claude pensava.
+    const modoAgora = (await env.DB.prepare("SELECT modo FROM cursos WHERE id = ?").bind(curso.id).first())?.modo;
+    if (modoAgora !== "ativo") {
+      await env.DB.prepare("UPDATE mensagens SET decisao = ?, motivo = ?, modelo = ?, tokens_entrada = ?, tokens_saida = ? WHERE id = ?")
+        .bind("modo_inativo", "O robô foi desligado antes do envio. " + r.motivo, r.modelo, r.tokensEntrada, r.tokensSaida, msg.id)
+        .run();
+      return;
+    }
+
+    if (resposta && sessao.bot_id) await enviarNoChat(env, sessao.bot_id, para, resposta);
+
+    await env.DB.prepare(
+      `UPDATE mensagens SET decisao = ?, motivo = ?, resposta = ?, resposta_para = ?, resposta_em = ?,
+              modelo = ?, tokens_entrada = ?, tokens_saida = ? WHERE id = ?`
+    )
+      .bind(r.decisao, r.motivo, resposta || null, resposta ? (para === "everyone" ? "todos" : "privado") : null,
+        resposta ? agora() : null, r.modelo, r.tokensEntrada, r.tokensSaida, msg.id)
+      .run();
+  } catch (e) {
+    await env.DB.prepare("UPDATE mensagens SET decisao = 'erro', erro = ? WHERE id = ?")
+      .bind(String(e.message || e).slice(0, 1000), msg.id)
+      .run();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Webhook da Recall
+// ---------------------------------------------------------------------------
+
+async function webhookRecall(request, env, ctx) {
+  const corpo = await request.text();
+  if (!(await verificarRecall(request, corpo, env.RECALL_WEBHOOK_SECRET))) return erro("assinatura inválida", 401);
+
+  let ev;
+  try {
+    ev = JSON.parse(corpo);
+  } catch {
+    return json({ ok: true });
+  }
+  const tipo = ev?.event || "";
+  const botId = ev?.data?.bot?.id;
+
+  if (!botId) return json({ ok: true });
+  const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE bot_id = ? ORDER BY id DESC LIMIT 1").bind(botId).first();
+  if (!sessao) return json({ ok: true, ignorado: "bot desconhecido" });
+
+  // Mudanças de estado do robô (webhook de status configurado no painel da Recall).
+  if (tipo.startsWith("bot.")) {
+    const codigo = ev?.data?.data?.code || tipo;
+    await atualizarStatusSessao(env, sessao, codigo, ev?.data?.data?.sub_code);
+    return json({ ok: true });
+  }
+
+  if (tipo !== "participant_events.chat_message") return json({ ok: true });
+
+  const d = ev?.data?.data || {};
+  const participante = d.participant || {};
+  const texto = String(d.data?.text || "").trim();
+  if (!texto) return json({ ok: true });
+
+  const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first();
+  if (!curso) return json({ ok: true });
+
+  // Se chegou mensagem, o robô está na reunião.
+  if (sessao.status !== "ao_vivo" && !["encerrada", "erro"].includes(sessao.status)) {
+    await atualizarStatusSessao(env, sessao, "in_call_not_recording", "mensagem_recebida");
+  }
+
+  // Ignora as mensagens do próprio robô.
+  const ehRobo = (participante.name || "").trim() === curso.nome_robo.trim();
+  const momento = d.timestamp?.absolute || agora();
+  const chave = await sha256Hex(`${botId}|${participante.id}|${momento}|${texto}`);
+
+  const ins = await env.DB.prepare(
+    `INSERT OR IGNORE INTO mensagens (sessao_id, curso_id, chave, autor, autor_id, autor_anfitriao, destino, texto, recebida_em, modo, decisao)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
+      sessao.id, curso.id, chave, participante.name || null,
+      participante.id != null ? String(participante.id) : null,
+      participante.is_host ? 1 : 0, d.data?.to != null ? String(d.data.to) : null,
+      texto, momento, curso.modo,
+      ehRobo ? "do_robo" : curso.modo === "ativo" ? "analisando" : "modo_inativo"
+    )
+    .run();
+
+  const novoId = ins.meta?.last_row_id;
+  const repetida = !ins.meta?.changes;
+  if (!repetida && !ehRobo && curso.modo === "ativo" && novoId) {
+    ctx.waitUntil(processarMensagem(env, novoId));
+  }
+  return json({ ok: true });
+}
+
+// ---------------------------------------------------------------------------
+// API do painel
+// ---------------------------------------------------------------------------
+
+const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "arquivado"];
+
+function linkZoomValido(link) {
+  try {
+    const u = new URL(link);
+    return u.protocol === "https:" && /(^|\.)zoom\.(us|com)$/i.test(u.hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function listarCursos(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT c.id, c.nome, c.sigla, c.nome_robo, c.modo, c.zoom_link, c.arquivado, c.criado_em,
+            length(c.caderno) AS caderno_tamanho, c.caderno_atualizado_em,
+            (SELECT COUNT(*) FROM sessoes s WHERE s.curso_id = c.id) AS total_sessoes,
+            (SELECT MAX(inicio) FROM sessoes s WHERE s.curso_id = c.id) AS ultima_sessao,
+            (SELECT COUNT(*) FROM mensagens m WHERE m.curso_id = c.id AND m.decisao = 'responder') AS respondidas,
+            (SELECT COUNT(*) FROM mensagens m WHERE m.curso_id = c.id AND m.decisao = 'professor') AS para_professor,
+            (SELECT s.id FROM sessoes s WHERE s.curso_id = c.id AND s.status IN ('entrando','sala_de_espera','ao_vivo') ORDER BY s.id DESC LIMIT 1) AS sessao_aberta_id,
+            (SELECT s.status FROM sessoes s WHERE s.curso_id = c.id AND s.status IN ('entrando','sala_de_espera','ao_vivo') ORDER BY s.id DESC LIMIT 1) AS sessao_aberta_status
+       FROM cursos c ORDER BY c.arquivado, (sessao_aberta_id IS NULL), COALESCE(ultima_sessao, c.criado_em) DESC`
+  ).all();
+  return results;
+}
+
+async function api(request, env, ctx, url) {
+  const caminho = url.pathname.replace(/\/+$/, "");
+  const metodo = request.method;
+
+  if (caminho === "/api/login" && metodo === "POST") {
+    const { senha } = await request.json().catch(() => ({}));
+    if (!env.PAINEL_SENHA) return erro("A senha do painel ainda não foi configurada na Cloudflare.", 500);
+    const ok = iguaisTempoConstante(enc.encode(String(senha || "")), enc.encode(env.PAINEL_SENHA));
+    if (!ok) {
+      await new Promise((r) => setTimeout(r, 800));
+      return erro("Senha incorreta.", 401);
+    }
+    const token = await criarToken(env);
+    return json({ ok: true }, 200, {
+      "set-cookie": `${COOKIE}=${token}; Path=/; Max-Age=${DURACAO_SESSAO}; HttpOnly; Secure; SameSite=Strict`,
+    });
+  }
+
+  if (caminho === "/api/logout" && metodo === "POST") {
+    return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict` });
+  }
+
+  if (!(await autenticado(request, env))) return erro("Entre com a senha do painel.", 401);
+
+  if (caminho === "/api/estado" && metodo === "GET") {
+    return json({
+      ok: true,
+      versao: VERSAO,
+      regiao: env.RECALL_REGION || "us-east-1",
+      chaves: {
+        recall: !!env.RECALL_API_KEY,
+        recall_webhook: !!env.RECALL_WEBHOOK_SECRET,
+        anthropic: !!env.ANTHROPIC_API_KEY,
+      },
+      modelo_padrao: env.MODELO || MODELO_PADRAO,
+    });
+  }
+
+  if (caminho === "/api/cursos" && metodo === "GET") {
+    return json({ ok: true, cursos: await listarCursos(env) });
+  }
+
+  if (caminho === "/api/cursos" && metodo === "POST") {
+    const b = await request.json().catch(() => ({}));
+    const nome = String(b.nome || "").trim();
+    const sigla = String(b.sigla || "").trim().toUpperCase();
+    if (!nome || !sigla) return erro("Informe o nome e a sigla do curso.");
+    const nomeRobo = String(b.nome_robo || `Mentor ${sigla} (IA)`).trim().slice(0, 100);
+    const r = await env.DB.prepare(
+      `INSERT INTO cursos (nome, sigla, nome_robo, zoom_link, modelo, criado_em) VALUES (?, ?, ?, ?, ?, ?)`
+    )
+      .bind(nome, sigla, nomeRobo, b.zoom_link || null, env.MODELO || MODELO_PADRAO, agora())
+      .run();
+    const id = r.meta.last_row_id;
+    await registrarEvento(env, id, null, "curso_criado", nome);
+    return json({ ok: true, id });
+  }
+
+  let m = caminho.match(/^\/api\/cursos\/(\d+)(\/[a-z_]+)?$/);
+  if (m) {
+    const id = Number(m[1]);
+    const acao = m[2] || "";
+    const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(id).first();
+    if (!curso) return erro("Curso não encontrado.", 404);
+
+    if (!acao && metodo === "GET") {
+      const { results: sessoes } = await env.DB.prepare(
+        `SELECT s.*, (SELECT COUNT(*) FROM mensagens m WHERE m.sessao_id = s.id) AS total_mensagens,
+                (SELECT COUNT(*) FROM mensagens m WHERE m.sessao_id = s.id AND m.decisao = 'responder') AS respondidas,
+                (SELECT COUNT(*) FROM mensagens m WHERE m.sessao_id = s.id AND m.decisao = 'professor') AS para_professor
+           FROM sessoes s WHERE s.curso_id = ? ORDER BY s.id DESC`
+      )
+        .bind(id)
+        .all();
+      // Sessões abertas: confere com a Recall (no máximo uma vez por minuto).
+      for (const s of sessoes) {
+        if (["entrando", "sala_de_espera", "ao_vivo"].includes(s.status)) {
+          s.status = await sincronizarSessao(env, s);
+        }
+      }
+      const { results: eventos } = await env.DB.prepare(
+        "SELECT * FROM eventos WHERE curso_id = ? ORDER BY id DESC LIMIT 100"
+      )
+        .bind(id)
+        .all();
+      return json({ ok: true, curso, sessoes, eventos });
+    }
+
+    if (!acao && metodo === "PATCH") {
+      const b = await request.json().catch(() => ({}));
+      const mudancas = [];
+      const valores = [];
+      for (const campo of CAMPOS_EDITAVEIS) {
+        if (!(campo in b)) continue;
+        let v = b[campo];
+        if (campo === "modo" && !["ativo", "inativo"].includes(v)) return erro("Modo deve ser ativo ou inativo.");
+        if (campo === "zoom_link" && v && !linkZoomValido(v)) return erro("O link precisa ser de uma reunião do Zoom (https://...zoom.us/...).");
+        if (campo === "nome_robo") v = String(v || "").trim().slice(0, 100) || curso.nome_robo;
+        if (campo === "sigla") v = String(v || "").trim().toUpperCase() || curso.sigla;
+        if (campo === "avisar_professor" || campo === "arquivado") v = v ? 1 : 0;
+        mudancas.push(`${campo} = ?`);
+        valores.push(v === "" ? null : v);
+      }
+      if (!mudancas.length) return erro("Nada para alterar.");
+      await env.DB.prepare(`UPDATE cursos SET ${mudancas.join(", ")} WHERE id = ?`).bind(...valores, id).run();
+      if ("modo" in b && b.modo !== curso.modo) {
+        await registrarEvento(env, id, null, b.modo === "ativo" ? "modo_ativo" : "modo_inativo", b.origem || "painel");
+      }
+      const outros = Object.keys(b).filter((k) => CAMPOS_EDITAVEIS.includes(k) && k !== "modo");
+      if (outros.length) await registrarEvento(env, id, null, "configuracao", outros.join(", "));
+      return json({ ok: true });
+    }
+
+    if (acao === "/caderno" && metodo === "PUT") {
+      const b = await request.json().catch(() => ({}));
+      const caderno = String(b.caderno || "");
+      if (caderno.length > 400000) return erro("O caderno passou de 400 mil caracteres. Resuma antes de carregar.");
+      await env.DB.prepare("UPDATE cursos SET caderno = ?, caderno_atualizado_em = ? WHERE id = ?")
+        .bind(caderno, agora(), id)
+        .run();
+      await registrarEvento(env, id, null, "caderno_atualizado", `${caderno.length} caracteres${b.origem ? " · " + b.origem : ""}`);
+      return json({ ok: true, tamanho: caderno.length });
+    }
+
+    if (acao === "/entrar" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const link = String(b.zoom_link || curso.zoom_link || "").trim();
+      if (!linkZoomValido(link)) return erro("Cadastre o link da reunião do Zoom antes de colocar o robô.");
+      const aberta = await env.DB.prepare(
+        "SELECT * FROM sessoes WHERE curso_id = ? AND status IN ('entrando','sala_de_espera','ao_vivo') ORDER BY id DESC LIMIT 1"
+      )
+        .bind(id)
+        .first();
+      if (aberta) {
+        const st = await sincronizarSessao(env, aberta, true);
+        if (["entrando", "sala_de_espera", "ao_vivo"].includes(st)) return erro("O robô já está nesta reunião. Tire-o antes de colocar de novo.");
+      }
+      if (link !== curso.zoom_link) {
+        await env.DB.prepare("UPDATE cursos SET zoom_link = ? WHERE id = ?").bind(link, id).run();
+        curso.zoom_link = link;
+      }
+      try {
+        const bot = await colocarRoboNaReuniao(env, url.origin, curso, link);
+        const r = await env.DB.prepare(
+          "INSERT INTO sessoes (curso_id, bot_id, zoom_link, status, inicio) VALUES (?, ?, ?, 'entrando', ?)"
+        )
+          .bind(id, bot.id, link, agora())
+          .run();
+        await registrarEvento(env, id, r.meta.last_row_id, "robo_enviado", `bot ${bot.id}`);
+        return json({ ok: true, sessao_id: r.meta.last_row_id, bot_id: bot.id });
+      } catch (e) {
+        await registrarEvento(env, id, null, "erro_ao_entrar", e.message);
+        return erro(`A Recall recusou a entrada do robô. ${e.message}`, 502);
+      }
+    }
+
+    return erro("Ação desconhecida.", 404);
+  }
+
+  m = caminho.match(/^\/api\/sessoes\/(\d+)(\/[a-z_.]+)?$/);
+  if (m) {
+    const id = Number(m[1]);
+    const acao = m[2] || "";
+    const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(id).first();
+    if (!sessao) return erro("Sessão não encontrada.", 404);
+
+    if (acao === "/sair" && metodo === "POST") {
+      try {
+        if (sessao.bot_id) await recall(env, `/bot/${sessao.bot_id}/leave_call/`, { method: "POST", body: "{}" });
+      } catch (e) {
+        if (e.status !== 400 && e.status !== 404) return erro(`A Recall não conseguiu tirar o robô. ${e.message}`, 502);
+      }
+      await env.DB.prepare("UPDATE sessoes SET status = 'encerrada', fim = COALESCE(fim, ?) WHERE id = ?").bind(agora(), id).run();
+      await registrarEvento(env, sessao.curso_id, id, "robo_retirado", "painel");
+      return json({ ok: true });
+    }
+
+    if (acao === "/mensagens" && metodo === "GET") {
+      const { results } = await env.DB.prepare("SELECT * FROM mensagens WHERE sessao_id = ? ORDER BY id").bind(id).all();
+      return json({ ok: true, sessao, mensagens: results });
+    }
+
+    if (acao === "/auditoria.csv" && metodo === "GET") {
+      const { results } = await env.DB.prepare("SELECT * FROM mensagens WHERE sessao_id = ? ORDER BY id").bind(id).all();
+      const colunas = ["recebida_em", "autor", "destino", "texto", "modo", "decisao", "motivo", "resposta", "resposta_para", "resposta_em", "modelo", "tokens_entrada", "tokens_saida", "erro"];
+      const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const csv = "﻿" + [colunas.join(";"), ...results.map((r) => colunas.map((c) => esc(r[c])).join(";"))].join("\r\n");
+      return new Response(csv, {
+        headers: {
+          "content-type": "text/csv; charset=utf-8",
+          "content-disposition": `attachment; filename="auditoria-sessao-${id}.csv"`,
+          "cache-control": "no-store",
+        },
+      });
+    }
+
+    return erro("Ação desconhecida.", 404);
+  }
+
+  return erro("Rota desconhecida.", 404);
+}
+
+// ---------------------------------------------------------------------------
+// Entrada
+// ---------------------------------------------------------------------------
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    try {
+      if (url.pathname.startsWith("/webhook/recall")) {
+        if (request.method !== "POST") return json({ ok: true, servico: "zoom-mentor-ao-vivo", versao: VERSAO });
+        await garantirEsquema(env);
+        return await webhookRecall(request, env, ctx);
+      }
+      if (url.pathname.startsWith("/api/")) {
+        await garantirEsquema(env);
+        return await api(request, env, ctx, url);
+      }
+      if (url.pathname === "/saude") return json({ ok: true, versao: VERSAO });
+      // Demais caminhos: arquivos do painel.
+      return env.ASSETS ? env.ASSETS.fetch(request) : new Response("Mentor ao vivo", { status: 200 });
+    } catch (e) {
+      return erro(`Falha interna: ${e.message}`, 500);
+    }
+  },
+};
+
+// Exportado para os testes locais.
+export const _teste = { verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
