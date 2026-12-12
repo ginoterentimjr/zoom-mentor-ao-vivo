@@ -608,7 +608,43 @@ function desenharConfig(alvo) {
           <span class="espaco"></span><button class="btn btn-principal">Salvar configuração</button>
         </div>
       </div>
-    </form>`;
+    </form>
+    <div class="cartao" style="margin-top:16px;border-color:#F3C4C4">
+      <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap">
+        <div style="flex:1;min-width:260px">
+          <h3 style="margin:0 0 4px;color:var(--vermelho)">Excluir este curso</h3>
+          <p class="ajuda" style="margin:0">Apaga o curso, o caderno, todas as sessões e toda a auditoria das conversas. Não tem volta. Para só tirar da lista, use <b>Arquivar</b>, acima.</p>
+        </div>
+        <button type="button" class="btn btn-perigo" id="excluir-curso">Excluir curso</button>
+      </div>
+    </div>`;
+  $("#excluir-curso").onclick = () => {
+    const fundo = document.createElement("div");
+    fundo.className = "modal-fundo";
+    fundo.innerHTML = `
+      <form class="modal" id="form-excluir">
+        <h2 style="color:var(--vermelho)">Excluir “${esc(c.nome)}”?</h2>
+        <p style="margin:0 0 14px">Some tudo: o caderno, ${estado.sessoes.length} ${estado.sessoes.length === 1 ? "sessão" : "sessões"} e a auditoria de todas as conversas. Não é possível desfazer.</p>
+        <label class="rotulo">Para confirmar, digite a sigla do curso: <b style="color:var(--texto)">${esc(c.sigla)}</b></label>
+        <input class="campo" name="confirmacao" autocomplete="off" required>
+        <div class="linha-botoes" style="justify-content:flex-end;margin-top:18px">
+          <button type="button" class="btn" id="cancelar-excluir">Cancelar</button>
+          <button class="btn btn-perigo" id="confirmar-excluir" disabled>Excluir para sempre</button>
+        </div>
+      </form>`;
+    document.body.appendChild(fundo);
+    const f = $("#form-excluir");
+    f.confirmacao.focus();
+    f.confirmacao.oninput = () => { $("#confirmar-excluir").disabled = f.confirmacao.value.trim().toUpperCase() !== c.sigla.toUpperCase(); };
+    $("#cancelar-excluir").onclick = () => fundo.remove();
+    f.onsubmit = async (ev) => {
+      ev.preventDefault();
+      try {
+        await chamar(`/api/cursos/${c.id}`, { method: "DELETE", body: JSON.stringify({ confirmacao: f.confirmacao.value }) });
+        fundo.remove(); toast(`Curso ${c.sigla} excluído.`); irPara("#/");
+      } catch (e) { toast(e.message, 6000); }
+    };
+  };
   $("#arquivo-foto").onchange = async (ev) => {
     const arq = ev.target.files[0]; if (!arq) return;
     try {
@@ -632,7 +668,7 @@ function desenharConfig(alvo) {
 
 // Registro de eventos
 function desenharEventos(alvo) {
-  const ROT = { foto_atualizada: "Foto do robô atualizada", foto_removida: "Foto do robô removida", curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião" };
+  const ROT = { foto_atualizada: "Foto do robô atualizada", curso_excluido: "Curso excluído", foto_removida: "Foto do robô removida", curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião" };
   alvo.innerHTML = `<div class="cartao"><ul class="eventos">${estado.eventos.map((e) => `<li><span class="mono">${fmtData(e.criado_em)}</span> · <b>${esc(ROT[e.tipo] || e.tipo)}</b>${e.detalhe ? ` · <span class="ajuda">${esc(e.detalhe)}</span>` : ""}</li>`).join("") || `<li class="vazio">Sem eventos.</li>`}</ul></div>`;
 }
 

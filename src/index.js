@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.2.0";
+const VERSAO = "1.3.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -740,6 +740,30 @@ async function api(request, env, ctx, url) {
       }
       const outros = Object.keys(b).filter((k) => CAMPOS_EDITAVEIS.includes(k) && k !== "modo");
       if (outros.length) await registrarEvento(env, id, null, "configuracao", outros.join(", "));
+      return json({ ok: true });
+    }
+
+    if (!acao && metodo === "DELETE") {
+      const b = await request.json().catch(() => ({}));
+      if (String(b.confirmacao || "").trim().toUpperCase() !== curso.sigla.toUpperCase()) {
+        return erro(`Para excluir, digite a sigla do curso (${curso.sigla}).`);
+      }
+      const aberta = await env.DB.prepare(
+        "SELECT * FROM sessoes WHERE curso_id = ? AND status IN ('entrando','sala_de_espera','ao_vivo') ORDER BY id DESC LIMIT 1"
+      )
+        .bind(id)
+        .first();
+      if (aberta) {
+        const st = await sincronizarSessao(env, aberta, true);
+        if (["entrando", "sala_de_espera", "ao_vivo"].includes(st)) return erro("O robô ainda está na reunião deste curso. Tire-o antes de excluir.");
+      }
+      await env.DB.batch([
+        env.DB.prepare("DELETE FROM mensagens WHERE curso_id = ?").bind(id),
+        env.DB.prepare("DELETE FROM sessoes WHERE curso_id = ?").bind(id),
+        env.DB.prepare("DELETE FROM eventos WHERE curso_id = ?").bind(id),
+        env.DB.prepare("DELETE FROM cursos WHERE id = ?").bind(id),
+      ]);
+      await registrarEvento(env, null, null, "curso_excluido", `${curso.sigla} · ${curso.nome}`);
       return json({ ok: true });
     }
 

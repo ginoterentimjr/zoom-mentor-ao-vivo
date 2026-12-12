@@ -181,5 +181,18 @@ const corpoSt = JSON.stringify(evs);
 st = (await worker.fetch(new Request(base + "/webhook/recall/", { method: "POST", body: corpoSt, headers: assinar(corpoSt) }), env, ctx)).status;
 assert.equal(st, 200);
 
+// Exclusão: recusa com o robô na reunião e com sigla errada; exclui tudo depois
+r = await req(`/api/cursos/${cursoId}/entrar`, { method: "POST", corpo: {} });
+const sessaoAberta = r.j.sessao_id;
+r = await req(`/api/cursos/${cursoId}`, { method: "DELETE", corpo: { confirmacao: "PSPO" } });
+assert.equal(r.status, 400, "robô na reunião bloqueia a exclusão");
+r = await req(`/api/sessoes/${sessaoAberta}/sair`, { method: "POST" });
+r = await req(`/api/cursos/${cursoId}`, { method: "DELETE", corpo: { confirmacao: "errada" } });
+assert.equal(r.status, 400, "sigla errada bloqueia a exclusão");
+r = await req(`/api/cursos/${cursoId}`, { method: "DELETE", corpo: { confirmacao: "pspo" } });
+assert.equal(r.status, 200, JSON.stringify(r.j));
+r = await req("/api/cursos"); assert.equal(r.j.cursos.length, 0);
+assert.equal((await req(`/api/sessoes/${sessaoId}/mensagens`)).status, 404);
+
 console.log("Todos os testes passaram.");
 console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/[^/]+/, "")).join("  |  "));
