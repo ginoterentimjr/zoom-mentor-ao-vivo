@@ -78,7 +78,7 @@ assert.equal(r.status, 200); assert.ok(cookie.startsWith("mentor_sessao="));
 r = await req("/api/estado"); assert.equal(r.j.chaves.recall, true);
 r = await req("/api/cursos", { method: "POST", corpo: { nome: "Professional Scrum Product Owner", sigla: "pspo" } });
 const cursoId = r.j.id; assert.ok(cursoId);
-r = await req(`/api/cursos/${cursoId}`); assert.equal(r.j.curso.nome_robo, "Mentor PSPO (IA)"); assert.equal(r.j.curso.modo, "inativo");
+r = await req(`/api/cursos/${cursoId}`); assert.equal(r.j.curso.nome_robo, "Mentor Gino (IA)"); assert.equal(r.j.curso.modo, "inativo");
 
 r = await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { zoom_link: "https://exemplo.com/x" } });
 assert.equal(r.status, 400, "link que não é do Zoom deve ser recusado");
@@ -101,11 +101,11 @@ assert.equal(r.status, 200, JSON.stringify(r.j)); const sessaoId = r.j.sessao_id
   const c = chamadas.find((x) => x.url.endsWith("/bot/")).corpo;
   assert.equal(c.automatic_video_output.in_call_recording.b64_data, "/9j/4AAQSkZJRg==");
   assert.ok(c.chat.on_participant_join.exclude_host);
-  assert.match(c.chat.on_bot_join.message, /Mentor PSPO, assistente/);
+  assert.match(c.chat.on_bot_join.message, /Mentor Gino, assistente/);
 }
 const criar = chamadas.find((c) => c.url.endsWith("/bot/"));
 assert.equal(criar.url, "https://us-east-1.recall.ai/api/v1/bot/");
-assert.equal(criar.corpo.bot_name, "Mentor PSPO (IA)");
+assert.equal(criar.corpo.bot_name, "Mentor Gino (IA)");
 assert.equal(criar.corpo.recording_config.realtime_endpoints[0].url, base + "/webhook/recall/");
 assert.equal(criar.headers.Authorization, "Token rk");
 r = await req(`/api/cursos/${cursoId}/entrar`, { method: "POST", corpo: {} });
@@ -160,7 +160,7 @@ assert.equal(chamadas.filter((c) => c.url.includes("send_chat_message")).at(-1).
 
 // Mensagem do próprio robô: não analisa
 const qtdClaude = chamadas.filter((c) => c.url.includes("anthropic")).length;
-await chat("Mentor PSPO (IA)", "Olá! Eu sou o Mentor PSPO (IA)...", { pid: 1 });
+await chat("Mentor Gino (IA)", "Olá! Eu sou o Mentor Gino (IA)...", { pid: 1 });
 assert.equal(chamadas.filter((c) => c.url.includes("anthropic")).length, qtdClaude);
 
 // Lista e CSV

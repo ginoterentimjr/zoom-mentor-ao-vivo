@@ -301,7 +301,7 @@ function novoCurso() {
       <input class="campo" name="nome" placeholder="Professional Scrum Product Owner" required>
       <div class="form-grade" style="margin-top:14px">
         <div><label class="rotulo">Sigla</label><input class="campo" name="sigla" placeholder="PSPO" required maxlength="20"></div>
-        <div><label class="rotulo">Nome do robô no Zoom</label><input class="campo" name="nome_robo" placeholder="Mentor PSPO (IA)"></div>
+        <div><label class="rotulo">Nome do robô no Zoom</label><input class="campo" name="nome_robo" placeholder="Mentor Gino (IA)"></div>
       </div>
       <label class="rotulo" style="margin-top:14px">Link da reunião do Zoom (pode ficar para depois)</label>
       <input class="campo" name="zoom_link" placeholder="https://us02web.zoom.us/j/...">
@@ -312,7 +312,6 @@ function novoCurso() {
     </form>`;
   document.body.appendChild(fundo);
   const f = $("#form-novo");
-  f.sigla.oninput = () => { f.nome_robo.placeholder = `Mentor ${f.sigla.value.toUpperCase() || "PSPO"} (IA)`; };
   $("#cancelar").onclick = () => fundo.remove();
   f.onsubmit = async (ev) => {
     ev.preventDefault();
@@ -574,15 +573,15 @@ function desenharConfig(alvo) {
     <div class="cartao" style="margin-bottom:16px">
       <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
         <div style="width:320px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#14161C;display:grid;place-items:center;flex:none">
-          ${c.tem_foto ? `<img src="/api/cursos/${c.id}/foto_jpg?t=${Date.now()}" style="width:100%;height:100%;object-fit:cover" alt="Rosto do robô">` : `<span style="color:#9CA3AF;font-size:13px">Sem foto: o Zoom mostra só o nome</span>`}
+          <img src="${c.tem_foto ? `/api/cursos/${c.id}/foto_jpg?t=${Date.now()}` : "/mentor-gino.jpg"}" style="width:100%;height:100%;object-fit:cover" alt="Rosto do robô">
         </div>
         <div style="flex:1;min-width:240px">
           <h3 style="margin:0 0 4px">Rosto do robô no Zoom</h3>
-          <p class="ajuda" style="margin:0 0 10px">A imagem aparece no quadro de vídeo do robô, como se fosse a câmera dele. Vale a partir da próxima entrada na reunião.</p>
+          <p class="ajuda" style="margin:0 0 10px">A imagem aparece no quadro de vídeo do robô, como se fosse a câmera dele. ${c.tem_foto ? "Este curso usa uma foto própria." : "Este curso usa o rosto padrão do Mentor Gino."} Vale a partir da próxima entrada na reunião.</p>
           <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:14px"><input type="checkbox" id="com-cartao" checked> Montar um cartão com a foto em círculo e o nome do robô</label>
           <div class="linha-botoes" style="margin:0">
             <label class="btn btn-pequeno btn-principal">Escolher foto<input type="file" id="arquivo-foto" accept="image/*" class="oculto"></label>
-            ${c.tem_foto ? `<button type="button" class="btn btn-pequeno btn-perigo" id="tirar-foto">Remover foto</button>` : ""}
+            ${c.tem_foto ? `<button type="button" class="btn btn-pequeno" id="tirar-foto">Voltar ao rosto padrão</button>` : ""}
           </div>
         </div>
       </div>
@@ -620,7 +619,7 @@ function desenharConfig(alvo) {
     } catch (e) { toast(e.message, 6000); }
   };
   if ($("#tirar-foto")) $("#tirar-foto").onclick = async () => {
-    try { await chamar(`/api/cursos/${c.id}/foto`, { method: "DELETE" }); toast("Foto removida."); await abrirCurso(c.id); } catch (e) { toast(e.message, 6000); }
+    try { await chamar(`/api/cursos/${c.id}/foto`, { method: "DELETE" }); toast("Voltou ao rosto padrão do Mentor Gino."); await abrirCurso(c.id); } catch (e) { toast(e.message, 6000); }
   };
   $("#form-config").onsubmit = async (ev) => {
     ev.preventDefault();

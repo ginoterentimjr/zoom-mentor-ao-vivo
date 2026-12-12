@@ -2,8 +2,10 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.1.0";
+const VERSAO = "1.2.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
+const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
+const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
 const MAX_RESPOSTA = 1500; // caracteres por mensagem no chat (o Zoom aceita 4096)
 const HISTORICO_CHAT = 20; // mensagens recentes enviadas como contexto
 
@@ -261,7 +263,7 @@ function nomeCurto(curso) {
 function mensagemEntradaPadrao(curso) {
   const nome = nomeCurto(curso);
   return (
-    `Olá, turma! Eu sou ${nome}, assistente de inteligência artificial do Gino Terentim no curso ${curso.nome}.\n\n` +
+    `Olá, turma! Eu sou o ${nome}, assistente de inteligência artificial do Gino Terentim no curso ${curso.nome}.\n\n` +
     `Como falar comigo:\n` +
     `1. Escreva sua dúvida sobre o conteúdo aqui no chat, para todos, e eu respondo em poucos segundos.\n` +
     `2. Se preferir, mande a dúvida em mensagem privada para "${curso.nome_robo}" e eu respondo só para você.\n` +
@@ -272,9 +274,18 @@ function mensagemEntradaPadrao(curso) {
 
 function mensagemQuemChega(curso) {
   return (
-    `Olá! Eu sou ${nomeCurto(curso)}, assistente de IA do Gino neste curso. ` +
+    `Olá! Eu sou o ${nomeCurto(curso)}, assistente de IA do Gino neste curso. ` +
     `Se tiver uma dúvida sobre o conteúdo, escreva no chat (para todos ou em privado para mim) que eu respondo.`
   );
+}
+
+async function fotoDoCurso(env, origem, curso) {
+  if (curso.foto_b64) return curso.foto_b64;
+  try {
+    const r = env.ASSETS ? await env.ASSETS.fetch(new Request(origem + FOTO_PADRAO)) : null;
+    if (r && r.ok) return bytesParaBase64(await r.arrayBuffer());
+  } catch {}
+  return null;
 }
 
 async function colocarRoboNaReuniao(env, origem, curso, zoomLink) {
@@ -302,8 +313,9 @@ async function colocarRoboNaReuniao(env, origem, curso, zoomLink) {
     corpo.chat.on_participant_join = { exclude_host: true, message: limparTexto(mensagemQuemChega(curso)) };
   }
   // A "foto" do robô: a Recall mostra um JPEG como se fosse a câmera dele.
-  if (curso.foto_b64) {
-    const imagem = { kind: "jpeg", b64_data: curso.foto_b64 };
+  const foto = await fotoDoCurso(env, origem, curso);
+  if (foto) {
+    const imagem = { kind: "jpeg", b64_data: foto };
     corpo.automatic_video_output = { in_call_recording: imagem, in_call_not_recording: imagem };
   }
   return recall(env, "/bot/", { method: "POST", body: JSON.stringify(corpo) });
@@ -664,7 +676,7 @@ async function api(request, env, ctx, url) {
     const nome = String(b.nome || "").trim();
     const sigla = String(b.sigla || "").trim().toUpperCase();
     if (!nome || !sigla) return erro("Informe o nome e a sigla do curso.");
-    const nomeRobo = String(b.nome_robo || `Mentor ${sigla} (IA)`).trim().slice(0, 100);
+    const nomeRobo = String(b.nome_robo || NOME_ROBO_PADRAO).trim().slice(0, 100);
     const r = await env.DB.prepare(
       `INSERT INTO cursos (nome, sigla, nome_robo, zoom_link, modelo, criado_em) VALUES (?, ?, ?, ?, ?, ?)`
     )
