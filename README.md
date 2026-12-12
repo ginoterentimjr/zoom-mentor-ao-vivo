@@ -49,3 +49,7 @@ npm run teste   # teste ponta a ponta com banco SQLite e Recall e Claude simulad
 ```
 
 O esquema do banco é criado pelo próprio Worker na primeira chamada.
+
+## Skill
+
+A pasta `skill/` traz a skill `mentor-ao-vivo`, que ensina Claude a comandar o robô pelo painel ("ativa o robô do PSPO", "carrega o caderno", "o que ficou para mim?").
