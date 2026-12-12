@@ -537,16 +537,65 @@ function desenharCaderno(alvo) {
 }
 
 // Configuração
+// Monta o "rosto" do robô: um cartão 1280x720 com a foto em círculo e o nome.
+async function montarCartao(arquivo, nomeRobo, comCartao) {
+  const img = await new Promise((ok, falha) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => falha(new Error("Não consegui abrir a imagem.")); i.src = URL.createObjectURL(arquivo); });
+  const cv = document.createElement("canvas"); cv.width = 1280; cv.height = 720;
+  const g = cv.getContext("2d");
+  g.fillStyle = "#14161C"; g.fillRect(0, 0, 1280, 720);
+  if (!comCartao) {
+    const k = Math.min(1280 / img.width, 720 / img.height);
+    const w = img.width * k, h = img.height * k;
+    g.drawImage(img, (1280 - w) / 2, (720 - h) / 2, w, h);
+  } else {
+    const grad = g.createRadialGradient(640, 290, 60, 640, 290, 560);
+    grad.addColorStop(0, "#232733"); grad.addColorStop(1, "#14161C");
+    g.fillStyle = grad; g.fillRect(0, 0, 1280, 720);
+    const r = 190, cx = 640, cy = 270;
+    g.beginPath(); g.arc(cx, cy, r + 10, 0, Math.PI * 2); g.fillStyle = "#C9A227"; g.fill();
+    g.save(); g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.clip();
+    const lado = Math.min(img.width, img.height);
+    g.drawImage(img, (img.width - lado) / 2, (img.height - lado) / 2, lado, lado, cx - r, cy - r, r * 2, r * 2);
+    g.restore();
+    g.textAlign = "center"; g.fillStyle = "#FFFFFF";
+    g.font = "700 54px -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
+    g.fillText(nomeRobo, 640, 560);
+    g.fillStyle = "#C9A227"; g.font = "500 30px -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif";
+    g.fillText("Assistente de IA · Gino Terentim", 640, 612);
+  }
+  let q = 0.9, url = cv.toDataURL("image/jpeg", q);
+  while (url.length > 1800000 && q > 0.4) { q -= 0.1; url = cv.toDataURL("image/jpeg", q); }
+  return url.replace(/^data:image\/jpeg;base64,/, "");
+}
+
 function desenharConfig(alvo) {
   const c = estado.curso;
   alvo.innerHTML = `
+    <div class="cartao" style="margin-bottom:16px">
+      <div style="display:flex;gap:18px;align-items:center;flex-wrap:wrap">
+        <div style="width:320px;aspect-ratio:16/9;border-radius:10px;overflow:hidden;background:#14161C;display:grid;place-items:center;flex:none">
+          ${c.tem_foto ? `<img src="/api/cursos/${c.id}/foto_jpg?t=${Date.now()}" style="width:100%;height:100%;object-fit:cover" alt="Rosto do robô">` : `<span style="color:#9CA3AF;font-size:13px">Sem foto: o Zoom mostra só o nome</span>`}
+        </div>
+        <div style="flex:1;min-width:240px">
+          <h3 style="margin:0 0 4px">Rosto do robô no Zoom</h3>
+          <p class="ajuda" style="margin:0 0 10px">A imagem aparece no quadro de vídeo do robô, como se fosse a câmera dele. Vale a partir da próxima entrada na reunião.</p>
+          <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px;font-size:14px"><input type="checkbox" id="com-cartao" checked> Montar um cartão com a foto em círculo e o nome do robô</label>
+          <div class="linha-botoes" style="margin:0">
+            <label class="btn btn-pequeno btn-principal">Escolher foto<input type="file" id="arquivo-foto" accept="image/*" class="oculto"></label>
+            ${c.tem_foto ? `<button type="button" class="btn btn-pequeno btn-perigo" id="tirar-foto">Remover foto</button>` : ""}
+          </div>
+        </div>
+      </div>
+    </div>
     <form class="cartao" id="form-config">
       <div class="form-grade">
         <div class="inteiro"><label class="rotulo">Nome do curso</label><input class="campo" name="nome" value="${esc(c.nome)}"></div>
         <div><label class="rotulo">Sigla</label><input class="campo" name="sigla" value="${esc(c.sigla)}"></div>
         <div><label class="rotulo">Nome do robô no Zoom</label><input class="campo" name="nome_robo" value="${esc(c.nome_robo)}"><div class="ajuda">Vale a partir da próxima entrada na reunião.</div></div>
         <div class="inteiro"><label class="rotulo">Mensagem que o robô publica ao entrar</label>
-          <textarea class="campo" name="mensagem_entrada" style="min-height:90px;font-family:inherit;font-size:14px" placeholder="Em branco: usa a mensagem padrão.">${esc(c.mensagem_entrada || "")}</textarea></div>
+          <textarea class="campo" name="mensagem_entrada" style="min-height:150px;font-family:inherit;font-size:14px" placeholder="${esc(c.mensagem_entrada_padrao || "")}">${esc(c.mensagem_entrada || "")}</textarea>
+          <div class="ajuda">Em branco, ele usa a mensagem padrão (a que aparece em cinza), que já explica como falar com ele.</div>
+          <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="apresentar_quem_chega" ${c.apresentar_quem_chega ? "checked" : ""}> Mandar uma apresentação curta, em privado, para quem entrar depois do robô</label></div>
         <div><label class="rotulo">Modelo</label>
           <select class="campo" name="modelo">
             ${[["claude-sonnet-5-5", "Claude Sonnet 5.5 (rápido, padrão)"], ["claude-opus-5-5", "Claude Opus 5.5 (respostas mais finas)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (mais econômico)"]]
@@ -561,10 +610,22 @@ function desenharConfig(alvo) {
         </div>
       </div>
     </form>`;
+  $("#arquivo-foto").onchange = async (ev) => {
+    const arq = ev.target.files[0]; if (!arq) return;
+    try {
+      const b64 = await montarCartao(arq, $("#form-config").nome_robo.value.trim() || c.nome_robo, $("#com-cartao").checked);
+      await chamar(`/api/cursos/${c.id}/foto`, { method: "PUT", body: JSON.stringify({ b64_data: b64 }) });
+      toast("Foto salva. Ela aparece na próxima vez que o robô entrar na reunião.", 4000);
+      await abrirCurso(c.id);
+    } catch (e) { toast(e.message, 6000); }
+  };
+  if ($("#tirar-foto")) $("#tirar-foto").onclick = async () => {
+    try { await chamar(`/api/cursos/${c.id}/foto`, { method: "DELETE" }); toast("Foto removida."); await abrirCurso(c.id); } catch (e) { toast(e.message, 6000); }
+  };
   $("#form-config").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = ev.target;
-    const dados = { nome: f.nome.value, sigla: f.sigla.value, nome_robo: f.nome_robo.value, mensagem_entrada: f.mensagem_entrada.value, modelo: f.modelo.value, avisar_professor: f.avisar_professor.checked, arquivado: f.arquivado.checked };
+    const dados = { nome: f.nome.value, sigla: f.sigla.value, nome_robo: f.nome_robo.value, mensagem_entrada: f.mensagem_entrada.value, modelo: f.modelo.value, avisar_professor: f.avisar_professor.checked, apresentar_quem_chega: f.apresentar_quem_chega.checked, arquivado: f.arquivado.checked };
     try { await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify(dados) }); toast("Configuração salva."); await abrirCurso(c.id); }
     catch (e) { toast(e.message, 6000); }
   };
@@ -572,7 +633,7 @@ function desenharConfig(alvo) {
 
 // Registro de eventos
 function desenharEventos(alvo) {
-  const ROT = { curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião" };
+  const ROT = { foto_atualizada: "Foto do robô atualizada", foto_removida: "Foto do robô removida", curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião" };
   alvo.innerHTML = `<div class="cartao"><ul class="eventos">${estado.eventos.map((e) => `<li><span class="mono">${fmtData(e.criado_em)}</span> · <b>${esc(ROT[e.tipo] || e.tipo)}</b>${e.detalhe ? ` · <span class="ajuda">${esc(e.detalhe)}</span>` : ""}</li>`).join("") || `<li class="vazio">Sem eventos.</li>`}</ul></div>`;
 }
 

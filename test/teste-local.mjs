@@ -87,8 +87,22 @@ assert.equal(r.status, 200);
 r = await req(`/api/cursos/${cursoId}/caderno`, { method: "PUT", corpo: { caderno: "# PSPO\nO Product Owner é responsável por maximizar o valor do produto." } });
 assert.equal(r.j.tamanho > 10, true);
 
+// Foto (JPEG em base64) e apresentação
+r = await req(`/api/cursos/${cursoId}/foto`, { method: "PUT", corpo: { b64_data: "nao-jpeg" } });
+assert.equal(r.status, 400);
+r = await req(`/api/cursos/${cursoId}/foto`, { method: "PUT", corpo: { b64_data: "/9j/4AAQSkZJRg==" } });
+assert.equal(r.status, 200);
+r = await req(`/api/cursos/${cursoId}`); assert.equal(r.j.curso.tem_foto, true); assert.equal(r.j.curso.foto_b64, undefined);
+assert.match(r.j.curso.mensagem_entrada_padrao, /Como falar comigo/);
+
 r = await req(`/api/cursos/${cursoId}/entrar`, { method: "POST", corpo: {} });
 assert.equal(r.status, 200, JSON.stringify(r.j)); const sessaoId = r.j.sessao_id;
+{
+  const c = chamadas.find((x) => x.url.endsWith("/bot/")).corpo;
+  assert.equal(c.automatic_video_output.in_call_recording.b64_data, "/9j/4AAQSkZJRg==");
+  assert.ok(c.chat.on_participant_join.exclude_host);
+  assert.match(c.chat.on_bot_join.message, /Mentor PSPO, assistente/);
+}
 const criar = chamadas.find((c) => c.url.endsWith("/bot/"));
 assert.equal(criar.url, "https://us-east-1.recall.ai/api/v1/bot/");
 assert.equal(criar.corpo.bot_name, "Mentor PSPO (IA)");

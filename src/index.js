@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.0.0";
+const VERSAO = "1.1.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const MAX_RESPOSTA = 1500; // caracteres por mensagem no chat (o Zoom aceita 4096)
 const HISTORICO_CHAT = 20; // mensagens recentes enviadas como contexto
@@ -74,10 +74,23 @@ const ESQUEMA = [
   `CREATE INDEX IF NOT EXISTS idx_eventos_curso ON eventos(curso_id, id)`,
 ];
 
+const MIGRACOES = [
+  "ALTER TABLE cursos ADD COLUMN foto_b64 TEXT",
+  "ALTER TABLE cursos ADD COLUMN apresentar_quem_chega INTEGER NOT NULL DEFAULT 1",
+];
+
 let esquemaPronto = false;
 async function garantirEsquema(env) {
   if (esquemaPronto) return;
   await env.DB.batch(ESQUEMA.map((sql) => env.DB.prepare(sql)));
+  // Colunas acrescentadas depois da primeira versão.
+  for (const sql of MIGRACOES) {
+    try {
+      await env.DB.prepare(sql).run();
+    } catch (e) {
+      if (!/duplicate column/i.test(String(e.message || e))) throw e;
+    }
+  }
   esquemaPronto = true;
 }
 
@@ -241,10 +254,26 @@ async function recall(env, caminho, opcoes = {}) {
   return dados;
 }
 
+function nomeCurto(curso) {
+  return String(curso.nome_robo || "").replace(/\s*\((IA|AI)\)\s*$/i, "").trim() || curso.nome_robo;
+}
+
 function mensagemEntradaPadrao(curso) {
+  const nome = nomeCurto(curso);
   return (
-    `Olá! Eu sou o ${curso.nome_robo}, um assistente de inteligência artificial do Gino Terentim neste curso. ` +
-    `Respondo aqui no chat dúvidas sobre o conteúdo. As mensagens do chat ficam registradas para acompanhamento do professor.`
+    `Olá, turma! Eu sou ${nome}, assistente de inteligência artificial do Gino Terentim no curso ${curso.nome}.\n\n` +
+    `Como falar comigo:\n` +
+    `1. Escreva sua dúvida sobre o conteúdo aqui no chat, para todos, e eu respondo em poucos segundos.\n` +
+    `2. Se preferir, mande a dúvida em mensagem privada para "${curso.nome_robo}" e eu respondo só para você.\n` +
+    `3. Certificado, notas, prazos e assuntos pessoais eu deixo para o Gino.\n\n` +
+    `O chat fica registrado para o professor acompanhar.`
+  );
+}
+
+function mensagemQuemChega(curso) {
+  return (
+    `Olá! Eu sou ${nomeCurto(curso)}, assistente de IA do Gino neste curso. ` +
+    `Se tiver uma dúvida sobre o conteúdo, escreva no chat (para todos ou em privado para mim) que eu respondo.`
   );
 }
 
@@ -268,6 +297,15 @@ async function colocarRoboNaReuniao(env, origem, curso, zoomLink) {
       },
     },
   };
+  // Quem entra depois recebe, em privado, uma apresentação curta.
+  if (curso.apresentar_quem_chega) {
+    corpo.chat.on_participant_join = { exclude_host: true, message: limparTexto(mensagemQuemChega(curso)) };
+  }
+  // A "foto" do robô: a Recall mostra um JPEG como se fosse a câmera dele.
+  if (curso.foto_b64) {
+    const imagem = { kind: "jpeg", b64_data: curso.foto_b64 };
+    corpo.automatic_video_output = { in_call_recording: imagem, in_call_not_recording: imagem };
+  }
   return recall(env, "/bot/", { method: "POST", body: JSON.stringify(corpo) });
 }
 
@@ -553,7 +591,7 @@ async function webhookRecall(request, env, ctx) {
 // API do painel
 // ---------------------------------------------------------------------------
 
-const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "arquivado"];
+const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado"];
 
 function linkZoomValido(link) {
   try {
@@ -567,7 +605,7 @@ function linkZoomValido(link) {
 async function listarCursos(env) {
   const { results } = await env.DB.prepare(
     `SELECT c.id, c.nome, c.sigla, c.nome_robo, c.modo, c.zoom_link, c.arquivado, c.criado_em,
-            length(c.caderno) AS caderno_tamanho, c.caderno_atualizado_em,
+            length(c.caderno) AS caderno_tamanho, c.caderno_atualizado_em, (c.foto_b64 IS NOT NULL) AS tem_foto,
             (SELECT COUNT(*) FROM sessoes s WHERE s.curso_id = c.id) AS total_sessoes,
             (SELECT MAX(inicio) FROM sessoes s WHERE s.curso_id = c.id) AS ultima_sessao,
             (SELECT COUNT(*) FROM mensagens m WHERE m.curso_id = c.id AND m.decisao = 'responder') AS respondidas,
@@ -664,7 +702,8 @@ async function api(request, env, ctx, url) {
       )
         .bind(id)
         .all();
-      return json({ ok: true, curso, sessoes, eventos });
+      const { foto_b64, ...semFoto } = curso;
+      return json({ ok: true, curso: { ...semFoto, tem_foto: !!foto_b64, mensagem_entrada_padrao: mensagemEntradaPadrao(curso) }, sessoes, eventos });
     }
 
     if (!acao && metodo === "PATCH") {
@@ -678,7 +717,7 @@ async function api(request, env, ctx, url) {
         if (campo === "zoom_link" && v && !linkZoomValido(v)) return erro("O link precisa ser de uma reunião do Zoom (https://...zoom.us/...).");
         if (campo === "nome_robo") v = String(v || "").trim().slice(0, 100) || curso.nome_robo;
         if (campo === "sigla") v = String(v || "").trim().toUpperCase() || curso.sigla;
-        if (campo === "avisar_professor" || campo === "arquivado") v = v ? 1 : 0;
+        if (campo === "avisar_professor" || campo === "arquivado" || campo === "apresentar_quem_chega") v = v ? 1 : 0;
         mudancas.push(`${campo} = ?`);
         valores.push(v === "" ? null : v);
       }
@@ -701,6 +740,27 @@ async function api(request, env, ctx, url) {
         .run();
       await registrarEvento(env, id, null, "caderno_atualizado", `${caderno.length} caracteres${b.origem ? " · " + b.origem : ""}`);
       return json({ ok: true, tamanho: caderno.length });
+    }
+
+    if (acao === "/foto" && metodo === "PUT") {
+      const b = await request.json().catch(() => ({}));
+      const b64 = String(b.b64_data || "").replace(/^data:image\/jpeg;base64,/, "");
+      if (!b64.startsWith("/9j/")) return erro("A foto precisa ser um JPEG.");
+      if (b64.length > 1835008) return erro("A foto passou do limite da Recall (cerca de 1,3 MB). Use uma imagem menor.");
+      await env.DB.prepare("UPDATE cursos SET foto_b64 = ? WHERE id = ?").bind(b64, id).run();
+      await registrarEvento(env, id, null, "foto_atualizada", `${Math.round((b64.length * 3) / 4 / 1024)} KB`);
+      return json({ ok: true });
+    }
+
+    if (acao === "/foto" && metodo === "DELETE") {
+      await env.DB.prepare("UPDATE cursos SET foto_b64 = NULL WHERE id = ?").bind(id).run();
+      await registrarEvento(env, id, null, "foto_removida", null);
+      return json({ ok: true });
+    }
+
+    if (acao === "/foto_jpg" && metodo === "GET") {
+      if (!curso.foto_b64) return erro("Sem foto.", 404);
+      return new Response(base64ParaBytes(curso.foto_b64), { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } });
     }
 
     if (acao === "/entrar" && metodo === "POST") {
