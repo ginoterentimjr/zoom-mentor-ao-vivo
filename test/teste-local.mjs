@@ -38,6 +38,11 @@ globalThis.fetch = async (url, op = {}) => {
   if (String(url).includes("/leave_call/")) return new Response("{}", { status: 200 });
   if (String(url).match(/\/bot\/bot-123\/$/))
     return new Response(JSON.stringify({ id: "bot-123", status_changes: [{ code: "joining_call" }, { code: "in_call_not_recording" }] }), { status: 200 });
+  if (String(url).includes("api.anthropic.com") && JSON.parse(op.body || "{}").model?.includes("haiku")) {
+    globalThis.chamadasTriagem = (globalThis.chamadasTriagem || 0) + 1;
+    const txt = JSON.parse(op.body).messages[0].content;
+    return new Response(JSON.stringify({ model: "claude-haiku-5-5", content: [{ type: "text", text: /de SP|parab/i.test(txt) ? "SOCIAL" : "ANALISAR" }], usage: { input_tokens: 80, output_tokens: 2 } }), { status: 200 });
+  }
   if (String(url).includes("api.anthropic.com"))
     return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "t1", name: "decidir", input: proximaDecisao }], usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 900 } }), { status: 200 });
   return new Response("não simulado", { status: 500 });
@@ -240,4 +245,14 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   for (const t of ["3", "M", "f", "ok!", "Boa noite", "kkkk", "👏👏", "Fato."]) assert.equal(mensagemTrivial(t), true, t);
   for (const t of ["3 ou 4?", "O que é DCAP?", "Mito ou fato: Deming criou o PDCA?", "oi, mentor"]) assert.equal(mensagemTrivial(t), false, t);
   console.log("Filtro de triviais ok.");
+}
+
+{
+  const { precisaDoModeloPrincipal } = await import("../src/index.js").then((m) => m._teste);
+  const ok = (c, m) => { if (!c) { console.error("FALHOU:", m); process.exit(1); } };
+  ok(precisaDoModeloPrincipal({ texto: "O que é DCAP?" }), "pergunta com ? vai direto");
+  ok(precisaDoModeloPrincipal({ texto: "mentor me explica o pdca" }), "menção ao mentor vai direto");
+  ok(precisaDoModeloPrincipal({ texto: "oi", destino: "bot" }), "privada vai direto");
+  ok(!precisaDoModeloPrincipal({ texto: "Boa noite, falando de SP" }), "cumprimento passa pela triagem");
+  console.log("Triagem ok.");
 }

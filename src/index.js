@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.7.0";
+const VERSAO = "1.8.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -449,7 +449,51 @@ Como escrever a resposta (só quando a decisão for "responder"):
 Registre a sua decisão SEMPRE chamando a ferramenta "decidir", com a decisão, o motivo (uma frase curta para a auditoria) e a resposta (o texto para o chat, ou vazio quando não for responder).`;
 }
 
+// Triagem barata: um modelo leve, sem o caderno, separa as mensagens sociais (cumprimentos, de onde a
+// pessoa fala, respostas curtas de dinâmica, comentários sem pergunta) das que merecem o modelo principal.
+// Só marca como social quando tem certeza; na dúvida, ou se falhar, a mensagem segue para o modelo principal.
+const MODELO_TRIAGEM = "claude-haiku-5-5";
+function precisaDoModeloPrincipal(msg) {
+  const t = String(msg.texto || "");
+  if (msg.destino && !/everyone|todos/i.test(msg.destino)) return true; // privada ao robô
+  if (/\?/.test(t)) return true;
+  if (/\b(mentor|rob[oô]|\bia\b|agente|gino|professor|d[uú]vida|pergunta|explica|como|por ?que|qual|quando|onde|certificado|workbook|slides?|prova|psm|pspo|link|grava[cç][aã]o)\b/i.test(t)) return true;
+  return false;
+}
+async function triagem(env, msg) {
+  const corpo = {
+    model: env.MODELO_TRIAGEM || MODELO_TRIAGEM,
+    max_tokens: 20,
+    system:
+      "Você faz a triagem do chat de uma aula ao vivo de Scrum. Classifique a mensagem em uma palavra:\n" +
+      "SOCIAL: cumprimento, de onde a pessoa fala, agradecimento, elogio, risada, resposta curta a enquete ou dinâmica (número, letra, mito, fato, um nome de domínio), comentário que não pede nada e não afirma nada sobre o conteúdo.\n" +
+      "ANALISAR: qualquer dúvida, pedido, problema de acesso, afirmação sobre o conteúdo do curso (mesmo sem ponto de interrogação, porque pode estar errada), crítica, provocação ou mensagem dirigida ao robô.\n" +
+      "Na menor dúvida, responda ANALISAR. Responda só a palavra.",
+    messages: [{ role: "user", content: `Mensagem: ${String(msg.texto || "").slice(0, 600)}` }],
+  };
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify(corpo),
+  });
+  const dados = await resp.json().catch(() => ({}));
+  if (!resp.ok) return { social: false };
+  const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim().toUpperCase();
+  return {
+    social: /^SOCIAL\b/.test(texto),
+    modelo: dados.model || corpo.model,
+    tokensEntrada: dados.usage?.input_tokens || 0,
+    tokensSaida: dados.usage?.output_tokens || 0,
+  };
+}
+
 async function decidirEResponder(env, curso, historico, msg) {
+  if (!precisaDoModeloPrincipal(msg)) {
+    const t = await triagem(env, msg).catch(() => ({ social: false }));
+    if (t.social) {
+      return { decisao: "ignorar", motivo: "Triagem: mensagem social, sem dúvida nem afirmação sobre o conteúdo.", resposta: "", modelo: t.modelo, tokensEntrada: t.tokensEntrada, tokensSaida: t.tokensSaida, triagem: true };
+    }
+  }
   const linhas = historico
     .map((m) => `[${horaBrasilia(m.recebida_em)}] ${m.autor || "Participante"}${m.autor_anfitriao ? " (anfitrião)" : ""}: ${m.texto}` +
       (m.resposta ? `\n[${horaBrasilia(m.resposta_em || m.recebida_em)}] ${curso.nome_robo}: ${m.resposta}` : ""))
@@ -1084,4 +1128,4 @@ export default {
 };
 
 // Exportado para os testes locais.
-export const _teste = { mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
+export const _teste = { precisaDoModeloPrincipal, mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
