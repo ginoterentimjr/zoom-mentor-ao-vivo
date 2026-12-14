@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.5.0";
+const VERSAO = "1.5.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -427,7 +427,7 @@ async function sincronizarSessao(env, sessao, forcar = false) {
 function instrucoesFixas(curso) {
   return `Você é o ${curso.nome_robo}, assistente de inteligência artificial do curso "${curso.nome}" (${curso.sigla}), conduzido por Gino Terentim (Rethinking Learning). Você está dentro de uma reunião do Zoom e lê o chat da turma.
 
-Seu trabalho: identificar dúvidas sobre o conteúdo do curso e respondê-las com base no CADERNO DO CURSO, que vem a seguir. Se o caderno trouxer INSTRUÇÕES DO AGENTE próprias do curso (papel, tom, tamanho das respostas, limites, o que não revelar, o que encaminhar ao professor), elas prevalecem sobre as regras de estilo abaixo. Só o formato de saída em JSON, no fim, não muda.
+Seu trabalho: identificar dúvidas sobre o conteúdo do curso e respondê-las com base no CADERNO DO CURSO, que vem a seguir. Se o caderno trouxer INSTRUÇÕES DO AGENTE próprias do curso (papel, tom, tamanho das respostas, limites, o que não revelar, o que encaminhar ao professor), elas prevalecem sobre as regras de estilo abaixo. Só a forma de registrar a decisão, pela ferramenta "decidir", não muda.
 
 A cada mensagem você recebe a data e a hora de Brasília. Use-as com o roteiro do caderno para saber em que momento da aula a turma está: não revele a resposta de uma atividade antes de o professor revelá-la (dê uma pista) e, se o caderno for de outro encontro que não o de hoje, diga o que sabe com cuidado e deixe para o professor o que for do encontro de hoje. Você não conduz a aula, não interrompe a conversa da turma e não comenta mensagens que não são dúvidas.
 
@@ -446,8 +446,7 @@ Como escrever a resposta (só quando a decisão for "responder"):
 - Não cite o que outro participante escreveu, a não ser que a própria pergunta faça referência a isso.
 - Se a mensagem tiver várias dúvidas, responda à principal.
 
-Responda SOMENTE com um objeto JSON, sem texto antes ou depois:
-{"decisao": "responder" | "ignorar" | "professor", "motivo": "uma frase curta para a auditoria", "resposta": "texto para o chat ou vazio"}`;
+Registre a sua decisão SEMPRE chamando a ferramenta "decidir", com a decisão, o motivo (uma frase curta para a auditoria) e a resposta (o texto para o chat, ou vazio quando não for responder).`;
 }
 
 async function decidirEResponder(env, curso, historico, msg) {
@@ -474,6 +473,22 @@ async function decidirEResponder(env, curso, historico, msg) {
       },
     ],
     messages: [{ role: "user", content: pedido }],
+    tools: [
+      {
+        name: "decidir",
+        description: "Registra a decisão do robô sobre a mensagem nova do chat.",
+        input_schema: {
+          type: "object",
+          properties: {
+            decisao: { type: "string", enum: ["responder", "ignorar", "professor"] },
+            motivo: { type: "string", description: "Uma frase curta para a auditoria." },
+            resposta: { type: "string", description: "Texto para o chat; vazio quando a decisão não for responder." },
+          },
+          required: ["decisao", "motivo", "resposta"],
+        },
+      },
+    ],
+    tool_choice: { type: "tool", name: "decidir" },
   };
 
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
@@ -488,14 +503,15 @@ async function decidirEResponder(env, curso, historico, msg) {
   const dados = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(`Claude ${resp.status}: ${JSON.stringify(dados).slice(0, 500)}`);
 
-  const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
-  const inicio = texto.indexOf("{");
-  const fim = texto.lastIndexOf("}");
-  let saida;
-  try {
-    saida = JSON.parse(texto.slice(inicio, fim + 1));
-  } catch {
-    throw new Error(`Resposta fora do formato: ${texto.slice(0, 300)}`);
+  let saida = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "decidir")?.input;
+  if (!saida) {
+    // Reserva: se vier texto em vez da ferramenta, tenta ler o JSON.
+    const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+    try {
+      saida = JSON.parse(texto.slice(texto.indexOf("{"), texto.lastIndexOf("}") + 1));
+    } catch {
+      throw new Error(`Resposta fora do formato: ${texto.slice(0, 300)}`);
+    }
   }
   const decisao = ["responder", "ignorar", "professor"].includes(saida.decisao) ? saida.decisao : "ignorar";
   return {

@@ -39,7 +39,7 @@ globalThis.fetch = async (url, op = {}) => {
   if (String(url).match(/\/bot\/bot-123\/$/))
     return new Response(JSON.stringify({ id: "bot-123", status_changes: [{ code: "joining_call" }, { code: "in_call_not_recording" }] }), { status: 200 });
   if (String(url).includes("api.anthropic.com"))
-    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "text", text: JSON.stringify(proximaDecisao) }], usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 900 } }), { status: 200 });
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "t1", name: "decidir", input: proximaDecisao }], usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 900 } }), { status: 200 });
   return new Response("não simulado", { status: 500 });
 };
 
