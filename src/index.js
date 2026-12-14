@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.5.2";
+const VERSAO = "1.5.3";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -459,11 +459,12 @@ async function decidirEResponder(env, curso, historico, msg) {
     `Agora: ${horaBrasilia(msg.recebida_em, true)} (horário de Brasília).\n\n` +
     (linhas ? `Conversa recente no chat (para contexto):\n${linhas}\n\n` : "") +
     `MENSAGEM NOVA para decidir:\n${msg.autor || "Participante"}${msg.autor_anfitriao ? " (anfitrião)" : ""}` +
-    `${msg.destino && !/everyone|todos/i.test(msg.destino) ? " (mensagem privada para você)" : ""}: ${msg.texto}`;
+    `${msg.destino && !/everyone|todos/i.test(msg.destino) ? " (mensagem privada para você)" : ""}: ${msg.texto}\n\n` +
+    `Registre a decisão chamando a ferramenta "decidir", sem escrever nada fora dela.`;
 
   const corpo = {
     model: curso.modelo || env.MODELO || MODELO_PADRAO,
-    max_tokens: 700,
+    max_tokens: 2000,
     system: [
       { type: "text", text: instrucoesFixas(curso) },
       {
@@ -510,7 +511,12 @@ async function decidirEResponder(env, curso, historico, msg) {
     saida = lerDecisaoTolerante(texto);
     if (!saida) throw new Error(`Resposta fora do formato: ${texto.slice(0, 300)}`);
   }
-  const decisao = ["responder", "ignorar", "professor"].includes(saida.decisao) ? saida.decisao : "ignorar";
+  let decisao = ["responder", "ignorar", "professor"].includes(saida.decisao) ? saida.decisao : "ignorar";
+  // Nunca manda ao chat uma resposta vazia: sem texto, a pergunta fica para o professor.
+  if (decisao === "responder" && !String(saida.resposta || "").trim()) {
+    decisao = "professor";
+    saida.motivo = `Resposta veio vazia (${dados.stop_reason || "sem motivo"}); encaminhada ao professor. ${saida.motivo || ""}`.trim();
+  }
   return {
     decisao,
     motivo: String(saida.motivo || "").slice(0, 300),
