@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.5.3";
+const VERSAO = "1.6.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -546,6 +546,18 @@ function lerDecisaoTolerante(texto) {
   return { decisao, motivo, resposta };
 }
 
+// Mensagens curtas que nunca são dúvida: respostas de cachoeira ("3", "M"), "ok", risadas, emojis.
+// São registradas e ignoradas sem consultar a Claude, o que poupa custo nas dinâmicas.
+function mensagemTrivial(texto) {
+  const t = String(texto || "").trim().toLowerCase().replace(/[!.\s]+$/g, "");
+  if (!t) return true;
+  if (/^\d{1,3}$/.test(t)) return true;
+  if (/^[a-z]$/.test(t)) return true;
+  if (/^(ok|okay|sim|não|nao|isso|verdade|mito|fato|top|show|massa|perfeito|kk+|rs+|ha(ha)+|obrigad[oa]|valeu|boa noite|bom dia|boa tarde|oi|olá|ola)$/.test(t)) return true;
+  if (/^[\p{Extended_Pictographic}\s\u200d\ufe0f]+$/u.test(t)) return true;
+  return false;
+}
+
 function primeiroNome(nome) {
   return String(nome || "").trim().split(/\s+/)[0] || "";
 }
@@ -656,13 +668,13 @@ async function webhookRecall(request, env, ctx) {
       participante.id != null ? String(participante.id) : null,
       participante.is_host ? 1 : 0, d.data?.to != null ? String(d.data.to) : null,
       texto, momento, curso.modo,
-      ehRobo ? "do_robo" : curso.modo === "ativo" ? "analisando" : "modo_inativo"
+      ehRobo ? "do_robo" : curso.modo !== "ativo" ? "modo_inativo" : mensagemTrivial(texto) ? "ignorar" : "analisando"
     )
     .run();
 
   const novoId = ins.meta?.last_row_id;
   const repetida = !ins.meta?.changes;
-  if (!repetida && !ehRobo && curso.modo === "ativo" && novoId) {
+  if (!repetida && !ehRobo && curso.modo === "ativo" && novoId && !mensagemTrivial(texto)) {
     ctx.waitUntil(processarMensagem(env, novoId));
   }
   return json({ ok: true });
@@ -1042,4 +1054,4 @@ export default {
 };
 
 // Exportado para os testes locais.
-export const _teste = { lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
+export const _teste = { mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };

@@ -233,3 +233,11 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   assert.match(r.resposta, /"mito ou fato" vem às 21h48\./);
   console.log("Leitura tolerante ok.");
 }
+
+// Filtro de mensagens triviais
+{
+  const { mensagemTrivial } = await import("../src/index.js").then((m) => m._teste);
+  for (const t of ["3", "M", "f", "ok!", "Boa noite", "kkkk", "👏👏", "Fato."]) assert.equal(mensagemTrivial(t), true, t);
+  for (const t of ["3 ou 4?", "O que é DCAP?", "Mito ou fato: Deming criou o PDCA?", "oi, mentor"]) assert.equal(mensagemTrivial(t), false, t);
+  console.log("Filtro de triviais ok.");
+}
