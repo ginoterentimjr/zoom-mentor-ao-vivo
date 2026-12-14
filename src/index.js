@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.3.0";
+const VERSAO = "1.4.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -79,7 +79,19 @@ const ESQUEMA = [
 const MIGRACOES = [
   "ALTER TABLE cursos ADD COLUMN foto_b64 TEXT",
   "ALTER TABLE cursos ADD COLUMN apresentar_quem_chega INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE sessoes ADD COLUMN agendada_para TEXT",
 ];
+
+// Estados em que o robô está (ou deve estar) na reunião agora.
+const NA_REUNIAO = ["entrando", "sala_de_espera", "ao_vivo"];
+
+// Hora de Brasília para o robô saber em que momento da aula está.
+function horaBrasilia(iso, comData = false) {
+  const d = iso ? new Date(iso) : new Date();
+  const op = { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hour12: false };
+  if (comData) Object.assign(op, { weekday: "long", day: "2-digit", month: "2-digit", year: "numeric" });
+  return new Intl.DateTimeFormat("pt-BR", op).format(d);
+}
 
 let esquemaPronto = false;
 async function garantirEsquema(env) {
@@ -288,11 +300,23 @@ async function fotoDoCurso(env, origem, curso) {
   return null;
 }
 
-async function colocarRoboNaReuniao(env, origem, curso, zoomLink) {
+async function colocarRoboNaReuniao(env, origem, curso, zoomLink, entrarEm = null) {
   const urlWebhook = `${origem}/webhook/recall/`;
   const corpo = {
     meeting_url: zoomLink,
     bot_name: curso.nome_robo,
+    // Tempos de saída automática pensados para uma aula de até 3 horas e meia:
+    // espera longa na sala de espera, não sai se o Zoom recusar a gravação (ele só precisa do chat)
+    // e sai sozinho depois de 4 horas, para não gerar custo à toa.
+    automatic_leave: {
+      waiting_room_timeout: 3600,
+      noone_joined_timeout: 3600,
+      everyone_left_timeout: { timeout: 600 },
+      in_call_not_recording_timeout: 14400,
+      in_call_recording_timeout: 14400,
+      recording_permission_denied_timeout: 14400,
+      silence_detection: { timeout: 3600, activate_after: 3600 },
+    },
     metadata: { curso_id: String(curso.id), app: "zoom-mentor-ao-vivo" },
     recording_config: {
       participant_events: {},
@@ -318,6 +342,7 @@ async function colocarRoboNaReuniao(env, origem, curso, zoomLink) {
     const imagem = { kind: "jpeg", b64_data: foto };
     corpo.automatic_video_output = { in_call_recording: imagem, in_call_not_recording: imagem };
   }
+  if (entrarEm) corpo.join_at = new Date(entrarEm).toISOString();
   return recall(env, "/bot/", { method: "POST", body: JSON.stringify(corpo) });
 }
 
@@ -359,9 +384,11 @@ function statusDoCodigo(codigo) {
 }
 
 async function atualizarStatusSessao(env, sessao, codigo, subCodigo) {
-  const status = statusDoCodigo(codigo);
+  let status = statusDoCodigo(codigo);
+  // Robô agendado: enquanto não chega a hora, "pronto" continua sendo "agendada".
+  if (sessao.status === "agendada" && status === "entrando" && sessao.agendada_para && Date.now() < Date.parse(sessao.agendada_para) - 60000) return "agendada";
   if (!status || sessao.status === status) return sessao.status;
-  if (sessao.status === "encerrada" || sessao.status === "erro") return sessao.status; // estados finais
+  if (["encerrada", "erro", "cancelada"].includes(sessao.status)) return sessao.status; // estados finais
   const fim = status === "encerrada" || status === "erro" ? agora() : null;
   await env.DB.prepare("UPDATE sessoes SET status = ?, status_codigo = ?, fim = COALESCE(fim, ?) WHERE id = ?")
     .bind(status, [codigo, subCodigo].filter(Boolean).join(" / "), fim, sessao.id)
@@ -372,7 +399,8 @@ async function atualizarStatusSessao(env, sessao, codigo, subCodigo) {
 
 // Consulta direta à Recall, usada pelo painel quando uma sessão aberta ficou sem notícia.
 async function sincronizarSessao(env, sessao, forcar = false) {
-  if (!sessao.bot_id || ["encerrada", "erro"].includes(sessao.status)) return sessao.status;
+  if (!sessao.bot_id || ["encerrada", "erro", "cancelada"].includes(sessao.status)) return sessao.status;
+  if (sessao.status === "agendada" && sessao.agendada_para && Date.now() < Date.parse(sessao.agendada_para) - 60000) return "agendada";
   // A Recall pede para não consultar o robô o tempo todo: no máximo uma vez por minuto.
   const agoraMs = Date.now();
   if (!forcar && sessao.sincronizado_em && agoraMs - sessao.sincronizado_em < 60000) return sessao.status;
@@ -399,7 +427,9 @@ async function sincronizarSessao(env, sessao, forcar = false) {
 function instrucoesFixas(curso) {
   return `Você é o ${curso.nome_robo}, assistente de inteligência artificial do curso "${curso.nome}" (${curso.sigla}), conduzido por Gino Terentim (Rethinking Learning). Você está dentro de uma reunião do Zoom e lê o chat da turma.
 
-Seu trabalho: identificar dúvidas sobre o conteúdo do curso e respondê-las com base no CADERNO DO CURSO, que vem a seguir. Você não conduz a aula, não interrompe a conversa da turma e não comenta mensagens que não são dúvidas.
+Seu trabalho: identificar dúvidas sobre o conteúdo do curso e respondê-las com base no CADERNO DO CURSO, que vem a seguir. Se o caderno trouxer INSTRUÇÕES DO AGENTE próprias do curso (papel, tom, tamanho das respostas, limites, o que não revelar, o que encaminhar ao professor), elas prevalecem sobre as regras de estilo abaixo. Só o formato de saída em JSON, no fim, não muda.
+
+A cada mensagem você recebe a data e a hora de Brasília. Use-as com o roteiro do caderno para saber em que momento da aula a turma está: não revele a resposta de uma atividade antes de o professor revelá-la (dê uma pista) e, se o caderno for de outro encontro que não o de hoje, diga o que sabe com cuidado e deixe para o professor o que for do encontro de hoje. Você não conduz a aula, não interrompe a conversa da turma e não comenta mensagens que não são dúvidas.
 
 Para cada mensagem nova, escolha uma decisão:
 - "responder": a mensagem traz uma dúvida, um pedido de explicação ou uma pergunta sobre o conteúdo, e o caderno sustenta uma resposta correta. Também responda quando alguém chamar você pelo nome com uma pergunta de conteúdo.
@@ -409,7 +439,7 @@ Para cada mensagem nova, escolha uma decisão:
 
 Como escrever a resposta (só quando a decisão for "responder"):
 - Português do Brasil, tratando a pessoa por "você" e pelo primeiro nome.
-- De duas a cinco frases, diretas, em registro executivo e acolhedor. Texto simples, sem markdown, sem títulos e sem listas longas.
+- De duas a cinco frases (ou o tamanho que as instruções do curso pedirem), diretas, em registro executivo e acolhedor. Texto simples, sem markdown, sem títulos e sem listas longas.
 - Use a terminologia exata do caderno. Quando ajudar, termine com uma pergunta curta que faça a pessoa pensar na aplicação.
 - Nunca use travessão. Evite a construção "não é X, é Y".
 - Nunca invente fatos, números, páginas ou citações. Se o caderno não sustentar a resposta, a decisão é "professor".
@@ -422,11 +452,12 @@ Responda SOMENTE com um objeto JSON, sem texto antes ou depois:
 
 async function decidirEResponder(env, curso, historico, msg) {
   const linhas = historico
-    .map((m) => `[${m.recebida_em.slice(11, 16)}] ${m.autor || "Participante"}${m.autor_anfitriao ? " (anfitrião)" : ""}: ${m.texto}` +
-      (m.resposta ? `\n[${(m.resposta_em || m.recebida_em).slice(11, 16)}] ${curso.nome_robo}: ${m.resposta}` : ""))
+    .map((m) => `[${horaBrasilia(m.recebida_em)}] ${m.autor || "Participante"}${m.autor_anfitriao ? " (anfitrião)" : ""}: ${m.texto}` +
+      (m.resposta ? `\n[${horaBrasilia(m.resposta_em || m.recebida_em)}] ${curso.nome_robo}: ${m.resposta}` : ""))
     .join("\n");
 
   const pedido =
+    `Agora: ${horaBrasilia(msg.recebida_em, true)} (horário de Brasília).\n\n` +
     (linhas ? `Conversa recente no chat (para contexto):\n${linhas}\n\n` : "") +
     `MENSAGEM NOVA para decidir:\n${msg.autor || "Participante"}${msg.autor_anfitriao ? " (anfitrião)" : ""}` +
     `${msg.destino && !/everyone|todos/i.test(msg.destino) ? " (mensagem privada para você)" : ""}: ${msg.texto}`;
@@ -439,7 +470,7 @@ async function decidirEResponder(env, curso, historico, msg) {
       {
         type: "text",
         text: `CADERNO DO CURSO\n\n${curso.caderno || "(O caderno ainda está vazio. Nesse caso, a decisão para qualquer dúvida de conteúdo é \"professor\".)"}`,
-        cache_control: { type: "ephemeral" },
+        cache_control: { type: "ephemeral", ttl: "1h" },
       },
     ],
     messages: [{ role: "user", content: pedido }],
@@ -623,6 +654,7 @@ async function listarCursos(env) {
             (SELECT COUNT(*) FROM mensagens m WHERE m.curso_id = c.id AND m.decisao = 'responder') AS respondidas,
             (SELECT COUNT(*) FROM mensagens m WHERE m.curso_id = c.id AND m.decisao = 'professor') AS para_professor,
             (SELECT s.id FROM sessoes s WHERE s.curso_id = c.id AND s.status IN ('entrando','sala_de_espera','ao_vivo') ORDER BY s.id DESC LIMIT 1) AS sessao_aberta_id,
+            (SELECT MIN(s.agendada_para) FROM sessoes s WHERE s.curso_id = c.id AND s.status = 'agendada') AS proxima_entrada,
             (SELECT s.status FROM sessoes s WHERE s.curso_id = c.id AND s.status IN ('entrando','sala_de_espera','ao_vivo') ORDER BY s.id DESC LIMIT 1) AS sessao_aberta_status
        FROM cursos c ORDER BY c.arquivado, (sessao_aberta_id IS NULL), COALESCE(ultima_sessao, c.criado_em) DESC`
   ).all();
@@ -705,7 +737,7 @@ async function api(request, env, ctx, url) {
         .all();
       // Sessões abertas: confere com a Recall (no máximo uma vez por minuto).
       for (const s of sessoes) {
-        if (["entrando", "sala_de_espera", "ao_vivo"].includes(s.status)) {
+        if (["agendada", ...NA_REUNIAO].includes(s.status)) {
           s.status = await sincronizarSessao(env, s);
         }
       }
@@ -757,6 +789,10 @@ async function api(request, env, ctx, url) {
         const st = await sincronizarSessao(env, aberta, true);
         if (["entrando", "sala_de_espera", "ao_vivo"].includes(st)) return erro("O robô ainda está na reunião deste curso. Tire-o antes de excluir.");
       }
+      const { results: agendadas } = await env.DB.prepare("SELECT * FROM sessoes WHERE curso_id = ? AND status = 'agendada'").bind(id).all();
+      for (const ag of agendadas) {
+        try { if (ag.bot_id) await recall(env, `/bot/${ag.bot_id}/`, { method: "DELETE" }); } catch (e) { if (e.status !== 404) return erro(`Não consegui cancelar uma entrada agendada na Recall. ${e.message}`, 502); }
+      }
       await env.DB.batch([
         env.DB.prepare("DELETE FROM mensagens WHERE curso_id = ?").bind(id),
         env.DB.prepare("DELETE FROM sessoes WHERE curso_id = ?").bind(id),
@@ -797,6 +833,41 @@ async function api(request, env, ctx, url) {
     if (acao === "/foto_jpg" && metodo === "GET") {
       if (!curso.foto_b64) return erro("Sem foto.", 404);
       return new Response(base64ParaBytes(curso.foto_b64), { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } });
+    }
+
+    if (acao === "/agendar" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const link = String(b.zoom_link || curso.zoom_link || "").trim();
+      if (!linkZoomValido(link)) return erro("Cadastre o link da reunião do Zoom antes de agendar o robô.");
+      const horarios = (Array.isArray(b.horarios) ? b.horarios : [b.horario]).filter(Boolean).map((h) => new Date(h));
+      if (!horarios.length || horarios.some((d) => isNaN(d))) return erro("Informe a data e a hora de entrada.");
+      for (const d of horarios) {
+        if (d.getTime() < Date.now() + 10 * 60000) return erro(`O horário ${horaBrasilia(d.toISOString(), true)} está a menos de 10 minutos. Para agora, use "Colocar o robô na reunião".`);
+      }
+      if (link !== curso.zoom_link) {
+        await env.DB.prepare("UPDATE cursos SET zoom_link = ? WHERE id = ?").bind(link, id).run();
+        curso.zoom_link = link;
+      }
+      const criadas = [];
+      for (const d of horarios) {
+        const iso = d.toISOString();
+        const igual = await env.DB.prepare("SELECT id FROM sessoes WHERE curso_id = ? AND status = 'agendada' AND agendada_para = ?").bind(id, iso).first();
+        if (igual) { criadas.push({ sessao_id: igual.id, agendada_para: iso, repetida: true }); continue; }
+        try {
+          const bot = await colocarRoboNaReuniao(env, url.origin, curso, link, iso);
+          const r = await env.DB.prepare(
+            "INSERT INTO sessoes (curso_id, bot_id, zoom_link, status, agendada_para, inicio) VALUES (?, ?, ?, 'agendada', ?, ?)"
+          )
+            .bind(id, bot.id, link, iso, iso)
+            .run();
+          await registrarEvento(env, id, r.meta.last_row_id, "robo_agendado", `${horaBrasilia(iso, true)} · bot ${bot.id}`);
+          criadas.push({ sessao_id: r.meta.last_row_id, agendada_para: iso, bot_id: bot.id });
+        } catch (e) {
+          await registrarEvento(env, id, null, "erro_ao_agendar", e.message);
+          return erro(`A Recall recusou o agendamento de ${horaBrasilia(iso, true)}. ${e.message}`, 502);
+        }
+      }
+      return json({ ok: true, agendadas: criadas });
     }
 
     if (acao === "/entrar" && metodo === "POST") {
@@ -840,6 +911,18 @@ async function api(request, env, ctx, url) {
     const acao = m[2] || "";
     const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(id).first();
     if (!sessao) return erro("Sessão não encontrada.", 404);
+
+    if (acao === "/cancelar" && metodo === "POST") {
+      if (sessao.status !== "agendada") return erro("Só dá para cancelar uma entrada que ainda está agendada.");
+      try {
+        if (sessao.bot_id) await recall(env, `/bot/${sessao.bot_id}/`, { method: "DELETE" });
+      } catch (e) {
+        if (e.status !== 404) return erro(`A Recall não conseguiu cancelar o agendamento. ${e.message}`, 502);
+      }
+      await env.DB.prepare("UPDATE sessoes SET status = 'cancelada', fim = ? WHERE id = ?").bind(agora(), id).run();
+      await registrarEvento(env, sessao.curso_id, id, "agendamento_cancelado", horaBrasilia(sessao.agendada_para, true));
+      return json({ ok: true });
+    }
 
     if (acao === "/sair" && metodo === "POST") {
       try {

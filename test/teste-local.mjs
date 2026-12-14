@@ -181,6 +181,34 @@ const corpoSt = JSON.stringify(evs);
 st = (await worker.fetch(new Request(base + "/webhook/recall/", { method: "POST", body: corpoSt, headers: assinar(corpoSt) }), env, ctx)).status;
 assert.equal(st, 200);
 
+// Agendamento: recusa horário próximo, agenda dois horários, cancela um
+r = await req(`/api/cursos/${cursoId}/agendar`, { method: "POST", corpo: { horario: new Date(Date.now() + 5 * 60000).toISOString() } });
+assert.equal(r.status, 400, "menos de 10 minutos é recusado");
+const t1 = new Date(Date.now() + 2 * 86400000).toISOString(), t2 = new Date(Date.now() + 3 * 86400000).toISOString();
+r = await req(`/api/cursos/${cursoId}/agendar`, { method: "POST", corpo: { horarios: [t1, t2] } });
+assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.agendadas.length, 2);
+{
+  const criacoes = chamadas.filter((x) => x.url.endsWith("/bot/")).slice(-2);
+  assert.equal(criacoes[0].corpo.join_at, t1);
+  assert.equal(criacoes[0].corpo.automatic_leave.recording_permission_denied_timeout, 14400);
+  assert.ok(criacoes[0].corpo.automatic_video_output, "foto padrão vai junto");
+}
+r = await req(`/api/cursos/${cursoId}/agendar`, { method: "POST", corpo: { horario: t1 } });
+assert.equal(r.j.agendadas[0].repetida, true, "o mesmo horário não duplica");
+r = await req(`/api/cursos/${cursoId}`);
+const ags = r.j.sessoes.filter((x) => x.status === "agendada");
+assert.equal(ags.length, 2, "duas entradas agendadas, sem sincronizar antes da hora");
+r = await req("/api/cursos"); assert.equal(r.j.cursos[0].proxima_entrada, t1);
+r = await req(`/api/sessoes/${ags[0].id}/cancelar`, { method: "POST" });
+assert.equal(r.status, 200);
+assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
+// O relógio de Brasília chega à Claude
+{
+  const pedidoClaude = chamadas.filter((x) => x.url.includes("anthropic")).at(-1).corpo;
+  assert.match(pedidoClaude.messages[0].content, /^Agora: .* \(horário de Brasília\)/);
+  assert.match(pedidoClaude.system[0].text, /INSTRUÇÕES DO AGENTE/);
+}
+
 // Exclusão: recusa com o robô na reunião e com sigla errada; exclui tudo depois
 r = await req(`/api/cursos/${cursoId}/entrar`, { method: "POST", corpo: {} });
 const sessaoAberta = r.j.sessao_id;

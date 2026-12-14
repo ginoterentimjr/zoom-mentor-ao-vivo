@@ -76,6 +76,9 @@ textarea.campo{resize:vertical;min-height:120px;font:13px/1.55 ui-monospace,SFMo
 .selo-espera .ponto{animation:pulsa 1.4s infinite}
 .selo-offline{background:var(--cinza-claro);color:#9CA3AF}
 .selo-erro{background:var(--vermelho-claro);color:var(--vermelho)}
+.selo-agendada{background:var(--azul-claro);color:var(--azul)}
+.lista-agenda{list-style:none;margin:10px 0 0;padding:0}
+.lista-agenda li{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--linha);font-size:14px}
 @keyframes pulsa{0%{box-shadow:0 0 0 0 rgba(255,255,255,.8)}70%{box-shadow:0 0 0 7px rgba(255,255,255,0)}100%{box-shadow:0 0 0 0 rgba(255,255,255,0)}}
 .selo-espera .ponto{box-shadow:none}
 .modo{font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px}
@@ -196,12 +199,15 @@ async function chamar(caminho, opcoes = {}) {
   return dados;
 }
 
-const ROTULO_STATUS = { ao_vivo: "Ao vivo", sala_de_espera: "Sala de espera", entrando: "Entrando", encerrada: "Offline", erro: "Erro" };
+const ROTULO_STATUS = { ao_vivo: "Ao vivo", sala_de_espera: "Sala de espera", entrando: "Entrando", encerrada: "Offline", erro: "Erro", agendada: "Agendado", cancelada: "Cancelado" };
+const fmtAgenda = (iso) => new Date(iso).toLocaleString("pt-BR", { weekday: "short", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 function selo(status) {
   if (status === "ao_vivo") return `<span class="selo selo-vivo"><span class="ponto"></span>Ao vivo</span>`;
   if (status === "sala_de_espera") return `<span class="selo selo-espera"><span class="ponto"></span>Na sala de espera</span>`;
   if (status === "entrando") return `<span class="selo selo-espera"><span class="ponto"></span>Entrando</span>`;
   if (status === "erro") return `<span class="selo selo-erro"><span class="ponto"></span>Erro</span>`;
+  if (status === "agendada") return `<span class="selo selo-agendada"><span class="ponto"></span>Agendado</span>`;
+  if (status === "cancelada") return `<span class="selo selo-offline"><span class="ponto"></span>Cancelado</span>`;
   return `<span class="selo selo-offline"><span class="ponto"></span>Offline</span>`;
 }
 const ROTULO_DECISAO = { responder: "Respondida", professor: "Para o professor", ignorar: "Ignorada", modo_inativo: "Robô inativo", analisando: "Analisando", erro: "Erro", do_robo: "Mensagem do robô" };
@@ -279,7 +285,7 @@ function cartaoCurso(c) {
   const st = c.sessao_aberta_status || "encerrada";
   return `
     <div class="cartao cartao-curso ${st === "ao_vivo" ? "vivo" : ""}" onclick="irPara('#/curso/${c.id}')">
-      <div class="linha1"><span class="sigla">${esc(c.sigla)}</span><span class="modo modo-${esc(c.modo)}">${c.modo === "ativo" ? "Ativo" : "Inativo"}</span><span class="espaco"></span>${selo(st)}</div>
+      <div class="linha1"><span class="sigla">${esc(c.sigla)}</span><span class="modo modo-${esc(c.modo)}">${c.modo === "ativo" ? "Ativo" : "Inativo"}</span><span class="espaco"></span>${st === "encerrada" && c.proxima_entrada ? selo("agendada") : selo(st)}</div>
       <h3>${esc(c.nome)}</h3>
       <div class="robo">${esc(c.nome_robo)} · ${c.caderno_tamanho ? `caderno com ${Number(c.caderno_tamanho).toLocaleString("pt-BR")} caracteres` : "<b style='color:var(--vermelho)'>caderno vazio</b>"}${c.arquivado ? " · arquivado" : ""}</div>
       <div class="numeros">
@@ -287,7 +293,7 @@ function cartaoCurso(c) {
         <div><b>${c.respondidas}</b><span>respondidas</span></div>
         <div><b>${c.para_professor}</b><span>para você</span></div>
       </div>
-      <div class="ajuda">Última sessão: ${fmtData(c.ultima_sessao)}</div>
+      <div class="ajuda">${c.proxima_entrada ? `<b style="color:var(--azul)">Próxima entrada: ${fmtAgenda(c.proxima_entrada)}</b>` : `Última sessão: ${fmtData(c.ultima_sessao)}`}</div>
     </div>`;
 }
 
@@ -336,7 +342,7 @@ async function abrirCurso(id) {
   if (estado._cursoAnterior !== id) { estado.mensagens = []; estado.filtro = "todas"; }
   const aberta = d.sessoes.find((s) => ["entrando", "sala_de_espera", "ao_vivo"].includes(s.status));
   if (!estado.sessaoEscolhida || !d.sessoes.some((s) => s.id === estado.sessaoEscolhida) || estado._cursoAnterior !== id) {
-    estado.sessaoEscolhida = (aberta || d.sessoes[0] || {}).id || null;
+    estado.sessaoEscolhida = (aberta || d.sessoes.find((s) => !["agendada", "cancelada"].includes(s.status)) || {}).id || null;
   }
   estado._cursoAnterior = id;
   desenharCurso();
@@ -398,6 +404,31 @@ function desenharCabecalhoCurso() {
         </div>
       </div>
     </div>`;
+  const agendadas = estado.sessoes.filter((s) => s.status === "agendada").sort((a, b) => a.agendada_para.localeCompare(b.agendada_para));
+  $("#cab-curso").insertAdjacentHTML("beforeend", `
+    <div class="cartao" style="margin:-4px 0 18px">
+      <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap">
+        <div style="flex:1;min-width:220px"><label class="rotulo">Entradas agendadas</label>
+          <div class="ajuda" style="margin:0">O robô entra sozinho no horário marcado, com o link acima. Agende 10 minutos antes da aula.</div></div>
+        <input class="campo" type="datetime-local" id="quando" style="width:auto">
+        <button class="btn" id="agendar">Agendar entrada</button>
+      </div>
+      ${agendadas.length ? `<ul class="lista-agenda">${agendadas.map((s) => `<li>${selo("agendada")}<b>${esc(fmtAgenda(s.agendada_para))}</b><span class="espaco"></span><button class="btn btn-pequeno" data-cancelar="${s.id}">Cancelar</button></li>`).join("")}</ul>` : ""}
+    </div>`);
+  $("#agendar").onclick = async (ev) => {
+    const v = $("#quando").value;
+    if (!v) { toast("Escolha a data e a hora."); return; }
+    ev.target.disabled = true;
+    try {
+      await chamar(`/api/cursos/${c.id}/agendar`, { method: "POST", body: JSON.stringify({ horario: new Date(v).toISOString(), zoom_link: $("#zoom-link").value.trim() }) });
+      toast("Entrada agendada.", 4000); await abrirCurso(c.id);
+    } catch (e) { toast(e.message, 7000); ev.target.disabled = false; }
+  };
+  $("#cab-curso").querySelectorAll("[data-cancelar]").forEach((b) => (b.onclick = async () => {
+    b.disabled = true;
+    try { await chamar(`/api/sessoes/${b.dataset.cancelar}/cancelar`, { method: "POST" }); toast("Agendamento cancelado."); await abrirCurso(c.id); }
+    catch (e) { toast(e.message, 6000); b.disabled = false; }
+  }));
   $("#chave-modo").onclick = async () => {
     const novo = c.modo === "ativo" ? "inativo" : "ativo";
     try { await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify({ modo: novo }) }); c.modo = novo; desenharCabecalhoCurso(); toast(novo === "ativo" ? "Robô ativo: ele responde no chat." : "Robô inativo: só registra."); }
@@ -482,7 +513,7 @@ function desenharAuditoria(alvo) {
         <table><thead><tr><th>Sessão</th><th>Início</th><th>Duração</th><th>Estado</th><th>Mensagens</th><th>Respondidas</th><th>Para você</th></tr></thead>
         <tbody>${estado.sessoes.map((s) => `
           <tr class="clicavel ${s.id === estado.sessaoEscolhida ? "escolhida" : ""}" data-id="${s.id}">
-            <td>#${s.id}</td><td>${fmtData(s.inicio)}</td><td>${duracao(s.inicio, s.fim)}</td><td>${selo(s.status)}</td>
+            <td>#${s.id}</td><td>${fmtData(s.agendada_para || s.inicio)}</td><td>${["agendada", "cancelada"].includes(s.status) ? "—" : duracao(s.inicio, s.fim)}</td><td>${selo(s.status)}</td>
             <td>${s.total_mensagens}</td><td>${s.respondidas}</td><td>${s.para_professor}</td></tr>`).join("") || `<tr><td colspan="7" class="vazio">Nenhuma sessão ainda.</td></tr>`}
         </tbody></table>
       </div>
@@ -668,7 +699,7 @@ function desenharConfig(alvo) {
 
 // Registro de eventos
 function desenharEventos(alvo) {
-  const ROT = { foto_atualizada: "Foto do robô atualizada", curso_excluido: "Curso excluído", foto_removida: "Foto do robô removida", curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião" };
+  const ROT = { foto_atualizada: "Foto do robô atualizada", curso_excluido: "Curso excluído", foto_removida: "Foto do robô removida", curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião", robo_agendado: "Entrada agendada", agendamento_cancelado: "Agendamento cancelado", erro_ao_agendar: "Erro ao agendar" };
   alvo.innerHTML = `<div class="cartao"><ul class="eventos">${estado.eventos.map((e) => `<li><span class="mono">${fmtData(e.criado_em)}</span> · <b>${esc(ROT[e.tipo] || e.tipo)}</b>${e.detalhe ? ` · <span class="ajuda">${esc(e.detalhe)}</span>` : ""}</li>`).join("") || `<li class="vazio">Sem eventos.</li>`}</ul></div>`;
 }
 
