@@ -552,7 +552,29 @@ function desenharCaderno(alvo) {
         <span class="ajuda" id="tamanho" style="margin:0"></span><span class="espaco"></span>
         <button class="btn btn-principal" id="salvar-caderno">Salvar caderno</button>
       </div>
+    </div>
+    <div class="cartao" style="margin-top:16px">
+      <h3 style="margin:0 0 4px">Testar o robô</h3>
+      <p class="ajuda" style="margin:0 0 12px">Escreva uma mensagem como se fosse um participante e veja o que o robô decidiria, com o caderno salvo. Nada vai para o Zoom. A hora simulada permite testar, por exemplo, se ele segura a resposta de uma atividade antes da hora.</p>
+      <textarea class="campo" id="pergunta-teste" style="min-height:70px;font-family:inherit;font-size:14px" placeholder="Qual a diferença entre conhecido e conhecível?"></textarea>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">
+        <label class="ajuda" style="margin:0">Hora simulada <input class="campo" type="datetime-local" id="hora-teste" style="width:auto;margin-left:6px"></label>
+        <label style="display:flex;gap:6px;align-items:center;font-size:14px"><input type="checkbox" id="privada-teste"> Mensagem privada para o robô</label>
+        <span class="espaco"></span><button class="btn btn-ouro" id="testar">Testar</button>
+      </div>
+      <div id="resultado-teste" style="margin-top:12px"></div>
     </div>`;
+  $("#testar").onclick = async (ev) => {
+    const texto = $("#pergunta-teste").value.trim(); if (!texto) { toast("Escreva a pergunta."); return; }
+    const hv = $("#hora-teste").value;
+    ev.target.disabled = true; $("#resultado-teste").innerHTML = `<div class="ajuda">O robô está pensando...</div>`;
+    try {
+      const r = await chamar(`/api/cursos/${c.id}/simular`, { method: "POST", body: JSON.stringify({ texto, quando: hv ? new Date(hv).toISOString() : null, privada: $("#privada-teste").checked }) });
+      $("#resultado-teste").innerHTML = cartaoMensagem({ autor: "Participante de teste", texto, recebida_em: new Date().toISOString(), decisao: r.decisao, motivo: r.motivo, resposta: r.resposta, resposta_para: $("#privada-teste").checked ? "privado" : "todos", resposta_em: new Date().toISOString() }) +
+        `<div class="ajuda">Hora simulada: ${esc(r.hora_simulada)} · ${esc(r.modelo)} · ${r.tokensEntrada} / ${r.tokensSaida} tokens</div>`;
+    } catch (e) { $("#resultado-teste").innerHTML = `<div class="aviso aviso-erro">${esc(e.message)}</div>`; }
+    ev.target.disabled = false;
+  };
   const ta = $("#caderno");
   const mostrarTamanho = () => { $("#tamanho").textContent = `${ta.value.length.toLocaleString("pt-BR")} caracteres${c.caderno_atualizado_em ? " · salvo em " + fmtData(c.caderno_atualizado_em) : ""}${ta.value.length > 200000 ? " · grande: as respostas ficam mais lentas e caras" : ""}`; };
   ta.oninput = mostrarTamanho; mostrarTamanho();

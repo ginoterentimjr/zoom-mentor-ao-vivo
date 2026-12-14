@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.4.0";
+const VERSAO = "1.5.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -801,6 +801,23 @@ async function api(request, env, ctx, url) {
       ]);
       await registrarEvento(env, null, null, "curso_excluido", `${curso.sigla} · ${curso.nome}`);
       return json({ ok: true });
+    }
+
+    if (acao === "/simular" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const texto = String(b.texto || "").trim();
+      if (!texto) return erro("Escreva a pergunta de teste.");
+      const quando = b.quando ? new Date(b.quando) : new Date();
+      if (isNaN(quando)) return erro("Hora simulada inválida.");
+      const msg = { autor: String(b.autor || "Participante de teste"), texto, recebida_em: quando.toISOString(), destino: b.privada ? "bot" : "everyone", autor_anfitriao: 0 };
+      try {
+        const r = await decidirEResponder(env, curso, [], msg);
+        let resposta = r.resposta;
+        if (r.decisao === "professor" && curso.avisar_professor) resposta = `${primeiroNome(msg.autor)}, boa pergunta! Vou deixar essa para o Gino responder.`;
+        return json({ ok: true, ...r, resposta, hora_simulada: horaBrasilia(msg.recebida_em, true) });
+      } catch (e) {
+        return erro(`Falha ao consultar a Claude. ${e.message}`, 502);
+      }
     }
 
     if (acao === "/caderno" && metodo === "PUT") {
