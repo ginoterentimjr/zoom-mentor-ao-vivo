@@ -563,7 +563,33 @@ function desenharCaderno(alvo) {
         <span class="espaco"></span><button class="btn btn-ouro" id="testar">Testar</button>
       </div>
       <div id="resultado-teste" style="margin-top:12px"></div>
+      <details style="margin-top:16px;border-top:1px solid var(--linha);padding-top:12px">
+        <summary style="cursor:pointer;font-weight:700">Teste em lote</summary>
+        <p class="ajuda">Uma mensagem por linha, no formato <b>dd/mm hh:mm | mensagem</b>. Para mensagem privada ao robô, comece com <b>privada:</b>. Até 30 linhas.</p>
+        <textarea class="campo" id="lote-teste" style="min-height:160px;font-size:13px" placeholder="15/12 19:30 | Qual a diferença entre conhecido e conhecível?&#10;15/12 21:00 | privada: Me dá a resposta do caso 3"></textarea>
+        <div style="display:flex;margin-top:10px"><span class="espaco"></span><button class="btn btn-ouro" id="testar-lote">Testar o lote</button></div>
+        <div id="resultado-lote" style="margin-top:12px"></div>
+      </details>
     </div>`;
+  $("#testar-lote").onclick = async (ev) => {
+    const ano = new Date().getFullYear();
+    const itens = $("#lote-teste").value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+      const m = l.match(/^(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2})\s*\|\s*(.+)$/);
+      let quando = null, texto = l;
+      if (m) { quando = new Date(ano, Number(m[2]) - 1, Number(m[1]), Number(m[3]), Number(m[4])).toISOString(); texto = m[5]; }
+      const privada = /^privada:\s*/i.test(texto);
+      return { quando, texto: texto.replace(/^privada:\s*/i, ""), privada };
+    });
+    if (!itens.length) { toast("Escreva ao menos uma linha."); return; }
+    ev.target.disabled = true; $("#resultado-lote").innerHTML = `<div class="ajuda">Testando ${itens.length} mensagens...</div>`;
+    try {
+      const r = await chamar(`/api/cursos/${c.id}/simular_lote`, { method: "POST", body: JSON.stringify({ itens }) });
+      $("#resultado-lote").innerHTML = `<div class="tabela-rolagem"><table><thead><tr><th>#</th><th>Hora simulada</th><th>Mensagem</th><th>Decisão</th><th>Resposta do robô</th></tr></thead><tbody>${r.resultados.map((x, i) => `
+        <tr><td>${i + 1}</td><td class="mono">${esc(x.hora)}</td><td>${x.privada ? "<small>privada</small><br>" : ""}${esc(x.texto)}</td>
+        <td>${decisaoHtml(x.decisao)}<div class="ajuda">${esc(x.motivo || "")}</div></td><td>${esc(x.resposta || "")}</td></tr>`).join("")}</tbody></table></div>`;
+    } catch (e) { $("#resultado-lote").innerHTML = `<div class="aviso aviso-erro">${esc(e.message)}</div>`; }
+    ev.target.disabled = false;
+  };
   $("#testar").onclick = async (ev) => {
     const texto = $("#pergunta-teste").value.trim(); if (!texto) { toast("Escreva a pergunta."); return; }
     const hv = $("#hora-teste").value;

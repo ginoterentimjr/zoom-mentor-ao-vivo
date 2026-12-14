@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.6.0";
+const VERSAO = "1.7.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -868,6 +868,36 @@ async function api(request, env, ctx, url) {
       } catch (e) {
         return erro(`Falha ao consultar a Claude. ${e.message}`, 502);
       }
+    }
+
+    if (acao === "/simular_lote" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 30);
+      if (!itens.length) return erro("Nenhuma pergunta no lote.");
+      const resultados = new Array(itens.length);
+      let proximo = 0;
+      async function trabalhador() {
+        while (proximo < itens.length) {
+          const i = proximo++;
+          const it = itens[i];
+          const quando = it.quando ? new Date(it.quando) : new Date();
+          const msg = { autor: String(it.autor || "Participante de teste"), texto: String(it.texto || ""), recebida_em: (isNaN(quando) ? new Date() : quando).toISOString(), destino: it.privada ? "bot" : "everyone", autor_anfitriao: 0 };
+          if (mensagemTrivial(msg.texto)) {
+            resultados[i] = { texto: msg.texto, hora: horaBrasilia(msg.recebida_em, true), decisao: "ignorar", motivo: "Mensagem trivial: ignorada sem consultar a Claude.", resposta: "" };
+            continue;
+          }
+          try {
+            const r = await decidirEResponder(env, curso, [], msg);
+            let resposta = r.resposta;
+            if (r.decisao === "professor" && curso.avisar_professor) resposta = `${primeiroNome(msg.autor)}, boa pergunta! Vou deixar essa para o Gino responder.`;
+            resultados[i] = { texto: msg.texto, hora: horaBrasilia(msg.recebida_em, true), privada: !!it.privada, decisao: r.decisao, motivo: r.motivo, resposta, tokens: r.tokensEntrada + r.tokensSaida };
+          } catch (e) {
+            resultados[i] = { texto: msg.texto, hora: horaBrasilia(msg.recebida_em, true), decisao: "erro", motivo: String(e.message || e).slice(0, 300), resposta: "" };
+          }
+        }
+      }
+      await Promise.all([1, 2, 3, 4].map(trabalhador));
+      return json({ ok: true, resultados });
     }
 
     if (acao === "/caderno" && metodo === "PUT") {
