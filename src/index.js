@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.5.1";
+const VERSAO = "1.5.2";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -488,7 +488,7 @@ async function decidirEResponder(env, curso, historico, msg) {
         },
       },
     ],
-    tool_choice: { type: "tool", name: "decidir" },
+    tool_choice: { type: "auto" },
   };
 
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
@@ -507,11 +507,8 @@ async function decidirEResponder(env, curso, historico, msg) {
   if (!saida) {
     // Reserva: se vier texto em vez da ferramenta, tenta ler o JSON.
     const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
-    try {
-      saida = JSON.parse(texto.slice(texto.indexOf("{"), texto.lastIndexOf("}") + 1));
-    } catch {
-      throw new Error(`Resposta fora do formato: ${texto.slice(0, 300)}`);
-    }
+    saida = lerDecisaoTolerante(texto);
+    if (!saida) throw new Error(`Resposta fora do formato: ${texto.slice(0, 300)}`);
   }
   const decisao = ["responder", "ignorar", "professor"].includes(saida.decisao) ? saida.decisao : "ignorar";
   return {
@@ -522,6 +519,25 @@ async function decidirEResponder(env, curso, historico, msg) {
     tokensEntrada: (dados.usage?.input_tokens || 0) + (dados.usage?.cache_read_input_tokens || 0) + (dados.usage?.cache_creation_input_tokens || 0),
     tokensSaida: dados.usage?.output_tokens || 0,
   };
+}
+
+// Lê a decisão mesmo quando o JSON vem com aspas sem escape dentro da resposta.
+function lerDecisaoTolerante(texto) {
+  const bruto = texto.slice(texto.indexOf("{"), texto.lastIndexOf("}") + 1);
+  try {
+    return JSON.parse(bruto);
+  } catch {}
+  const decisao = (bruto.match(/"decisao"\s*:\s*"(responder|ignorar|professor)"/) || [])[1];
+  if (!decisao) return null;
+  const motivo = (bruto.match(/"motivo"\s*:\s*"([^"]*)"/) || [])[1] || "";
+  let resposta = "";
+  const i = bruto.indexOf('"resposta"');
+  if (i >= 0) {
+    const ini = bruto.indexOf('"', bruto.indexOf(":", i) + 1) + 1;
+    const fim = bruto.lastIndexOf('"');
+    if (ini > 0 && fim > ini) resposta = bruto.slice(ini, fim).replace(/\\n/g, "\n").replace(/\\"/g, '"');
+  }
+  return { decisao, motivo, resposta };
 }
 
 function primeiroNome(nome) {
@@ -1020,4 +1036,4 @@ export default {
 };
 
 // Exportado para os testes locais.
-export const _teste = { verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
+export const _teste = { lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };

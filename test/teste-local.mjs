@@ -224,3 +224,12 @@ assert.equal((await req(`/api/sessoes/${sessaoId}/mensagens`)).status, 404);
 
 console.log("Todos os testes passaram.");
 console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/[^/]+/, "")).join("  |  "));
+
+// Leitura tolerante: aspas sem escape dentro da resposta
+{
+  const { lerDecisaoTolerante } = await import("../src/index.js").then((m) => m._teste);
+  const r = lerDecisaoTolerante('{"decisao": "responder", "motivo": "teste", "resposta": "Boa pergunta, e o "mito ou fato" vem às 21h48."}');
+  assert.equal(r.decisao, "responder");
+  assert.match(r.resposta, /"mito ou fato" vem às 21h48\./);
+  console.log("Leitura tolerante ok.");
+}
