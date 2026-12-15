@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.8.1";
+const VERSAO = "1.8.2";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -627,7 +627,9 @@ async function processarMensagem(env, mensagemId) {
 
     if (r.decisao === "professor" && curso.avisar_professor) {
       const nome = primeiroNome(msg.autor);
-      resposta = `${nome ? nome + ", boa" : "Boa"} pergunta! Vou deixar essa para o Gino responder.`;
+      resposta = privada
+        ? `${nome ? nome + ", boa" : "Boa"} pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.`
+        : `${nome ? nome + ", boa" : "Boa"} pergunta! Vou deixar essa para o Gino responder.`;
     }
 
     // Confere de novo o modo: o professor pode ter desligado o robô enquanto a Claude pensava.
@@ -702,6 +704,9 @@ async function webhookRecall(request, env, ctx) {
   const ehRobo = (participante.name || "").trim() === curso.nome_robo.trim();
   const momento = d.timestamp?.absolute || agora();
   const chave = await sha256Hex(`${botId}|${participante.id}|${momento}|${texto}`);
+  // Mensagem privada ao robô sempre recebe atenção: o filtro de triviais vale só para o chat aberto.
+  const privadaAoRobo = d.data?.to != null && !/everyone|todos/i.test(String(d.data.to));
+  const trivial = !privadaAoRobo && mensagemTrivial(texto);
 
   const ins = await env.DB.prepare(
     `INSERT OR IGNORE INTO mensagens (sessao_id, curso_id, chave, autor, autor_id, autor_anfitriao, destino, texto, recebida_em, modo, decisao)
@@ -712,13 +717,13 @@ async function webhookRecall(request, env, ctx) {
       participante.id != null ? String(participante.id) : null,
       participante.is_host ? 1 : 0, d.data?.to != null ? String(d.data.to) : null,
       texto, momento, curso.modo,
-      ehRobo ? "do_robo" : curso.modo !== "ativo" ? "modo_inativo" : mensagemTrivial(texto) ? "ignorar" : "analisando"
+      ehRobo ? "do_robo" : curso.modo !== "ativo" ? "modo_inativo" : trivial ? "ignorar" : "analisando"
     )
     .run();
 
   const novoId = ins.meta?.last_row_id;
   const repetida = !ins.meta?.changes;
-  if (!repetida && !ehRobo && curso.modo === "ativo" && novoId && !mensagemTrivial(texto)) {
+  if (!repetida && !ehRobo && curso.modo === "ativo" && novoId && !trivial) {
     ctx.waitUntil(processarMensagem(env, novoId));
   }
   return json({ ok: true });
@@ -921,7 +926,7 @@ async function api(request, env, ctx, url) {
       try {
         const r = await decidirEResponder(env, curso, [], msg);
         let resposta = r.resposta;
-        if (r.decisao === "professor" && curso.avisar_professor) resposta = `${primeiroNome(msg.autor)}, boa pergunta! Vou deixar essa para o Gino responder.`;
+        if (r.decisao === "professor" && curso.avisar_professor) resposta = msg.destino === "bot" ? `${primeiroNome(msg.autor)}, boa pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.` : `${primeiroNome(msg.autor)}, boa pergunta! Vou deixar essa para o Gino responder.`;
         return json({ ok: true, ...r, resposta, hora_simulada: horaBrasilia(msg.recebida_em, true) });
       } catch (e) {
         return erro(`Falha ao consultar a Claude. ${e.message}`, 502);
@@ -947,7 +952,7 @@ async function api(request, env, ctx, url) {
           try {
             const r = await decidirEResponder(env, curso, [], msg);
             let resposta = r.resposta;
-            if (r.decisao === "professor" && curso.avisar_professor) resposta = `${primeiroNome(msg.autor)}, boa pergunta! Vou deixar essa para o Gino responder.`;
+            if (r.decisao === "professor" && curso.avisar_professor) resposta = msg.destino === "bot" ? `${primeiroNome(msg.autor)}, boa pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.` : `${primeiroNome(msg.autor)}, boa pergunta! Vou deixar essa para o Gino responder.`;
             resultados[i] = { texto: msg.texto, hora: horaBrasilia(msg.recebida_em, true), privada: !!it.privada, decisao: r.decisao, motivo: r.motivo, resposta, tokens: r.tokensEntrada + r.tokensSaida };
           } catch (e) {
             resultados[i] = { texto: msg.texto, hora: horaBrasilia(msg.recebida_em, true), decisao: "erro", motivo: String(e.message || e).slice(0, 300), resposta: "" };
