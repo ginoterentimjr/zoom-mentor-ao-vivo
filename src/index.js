@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.8.0";
+const VERSAO = "1.8.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -760,14 +760,28 @@ async function api(request, env, ctx, url) {
   const metodo = request.method;
 
   if (caminho === "/api/login" && metodo === "POST") {
-    const { senha } = await request.json().catch(() => ({}));
+    // Aceita JSON (painel) e formulário comum (quando o navegador envia o formulário sozinho).
+    const formulario = /application\/x-www-form-urlencoded|multipart\/form-data/i.test(request.headers.get("content-type") || "");
+    let senha;
+    if (formulario) {
+      const f = await request.formData().catch(() => null);
+      senha = f ? f.get("password") : "";
+    } else {
+      senha = (await request.json().catch(() => ({}))).senha;
+    }
     if (!env.PAINEL_SENHA) return erro("A senha do painel ainda não foi configurada na Cloudflare.", 500);
     const ok = iguaisTempoConstante(enc.encode(String(senha || "")), enc.encode(env.PAINEL_SENHA));
     if (!ok) {
       await new Promise((r) => setTimeout(r, 800));
+      if (formulario) return new Response(null, { status: 303, headers: { location: "/#/erro-login" } });
       return erro("Senha incorreta.", 401);
     }
     const token = await criarToken(env);
+    if (formulario)
+      return new Response(null, {
+        status: 303,
+        headers: { location: "/", "set-cookie": `${COOKIE}=${token}; Path=/; Max-Age=${DURACAO_SESSAO}; HttpOnly; Secure; SameSite=Strict` },
+      });
     return json({ ok: true }, 200, {
       "set-cookie": `${COOKIE}=${token}; Path=/; Max-Age=${DURACAO_SESSAO}; HttpOnly; Secure; SameSite=Strict`,
     });
