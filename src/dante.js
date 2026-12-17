@@ -217,15 +217,21 @@ async function sincronizarDante(env, ctx, reuniao, forcar = false) {
 const PASTAS_RESERVADAS = [/\/administrativo(\/|$)/i]; // material sigiloso: fora da busca ao vivo
 
 let tokenDropbox = null;
+async function refreshDropbox(env) {
+  if (env.DROPBOX_REFRESH_TOKEN) return env.DROPBOX_REFRESH_TOKEN;
+  const r = await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'dropbox_refresh'").first();
+  return r?.valor || null;
+}
 async function acessoDropbox(env) {
-  if (!env.DROPBOX_REFRESH_TOKEN || !env.DROPBOX_APP_KEY || !env.DROPBOX_APP_SECRET) return null;
+  const refresh = await refreshDropbox(env);
+  if (!refresh || !env.DROPBOX_APP_KEY || !env.DROPBOX_APP_SECRET) return null;
   if (tokenDropbox && tokenDropbox.expira > Date.now() + 60000) return tokenDropbox.valor;
   const resp = await fetch("https://api.dropbox.com/oauth2/token", {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       grant_type: "refresh_token",
-      refresh_token: env.DROPBOX_REFRESH_TOKEN,
+      refresh_token: refresh,
       client_id: env.DROPBOX_APP_KEY,
       client_secret: env.DROPBOX_APP_SECRET,
     }),
@@ -681,8 +687,40 @@ export async function apiDante(request, env, ctx, url, origem) {
       reunioes,
       aprendizados,
       voz_pronta: !!env.ELEVENLABS_API_KEY && !!cfg.voz_id,
-      dropbox_pronto: !!(env.DROPBOX_REFRESH_TOKEN && env.DROPBOX_APP_KEY && env.DROPBOX_APP_SECRET),
+      dropbox_pronto: !!((await refreshDropbox(env)) && env.DROPBOX_APP_KEY && env.DROPBOX_APP_SECRET),
+      dropbox_chaves: !!(env.DROPBOX_APP_KEY && env.DROPBOX_APP_SECRET),
     });
+  }
+
+  // Liberar o Dropbox: o Gino clica, autoriza no Dropbox e volta. O token de renovação fica no banco do serviço.
+  if (caminho === "/api/dante/dropbox/conectar" && metodo === "GET") {
+    if (!env.DROPBOX_APP_KEY || !env.DROPBOX_APP_SECRET) return erro("Cadastre DROPBOX_APP_KEY e DROPBOX_APP_SECRET na Cloudflare primeiro.");
+    const estadoOauth = await novoToken();
+    await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES ('dropbox_estado', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor").bind(estadoOauth).run();
+    const u = new URL("https://www.dropbox.com/oauth2/authorize");
+    u.searchParams.set("client_id", env.DROPBOX_APP_KEY);
+    u.searchParams.set("response_type", "code");
+    u.searchParams.set("token_access_type", "offline");
+    u.searchParams.set("redirect_uri", `${origem}/api/dante/dropbox/retorno`);
+    u.searchParams.set("state", estadoOauth);
+    return new Response(null, { status: 302, headers: { location: u.toString() } });
+  }
+  if (caminho === "/api/dante/dropbox/retorno" && metodo === "GET") {
+    const esperado = (await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'dropbox_estado'").first())?.valor;
+    if (!esperado || url.searchParams.get("state") !== esperado) return erro("Autorização inválida. Tente de novo pelo painel.", 400);
+    const code = url.searchParams.get("code");
+    if (!code) return new Response(null, { status: 302, headers: { location: "/dante/#/base" } });
+    const resp = await fetch("https://api.dropbox.com/oauth2/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ code, grant_type: "authorization_code", client_id: env.DROPBOX_APP_KEY, client_secret: env.DROPBOX_APP_SECRET, redirect_uri: `${origem}/api/dante/dropbox/retorno` }),
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (!resp.ok || !d.refresh_token) return erro(`O Dropbox recusou: ${JSON.stringify(d).slice(0, 200)}`, 502);
+    await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES ('dropbox_refresh', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor").bind(d.refresh_token).run();
+    await env.DB.prepare("DELETE FROM dante_config WHERE chave = 'dropbox_estado'").run();
+    tokenDropbox = null;
+    return new Response(null, { status: 302, headers: { location: "/dante/#/" } });
   }
 
   if (caminho === "/api/dante/testar" && metodo === "POST") {
