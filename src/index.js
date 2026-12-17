@@ -2,9 +2,9 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-import { ESQUEMA_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
+import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 
-const VERSAO = "2.0.0";
+const VERSAO = "2.0.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa

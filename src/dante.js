@@ -15,6 +15,10 @@ const JANELA_FALAS = 60; // falas recentes enviadas como contexto
 const ESPERA_CONTINUACAO_MS = 2500; // espera a pessoa terminar a pergunta depois de dizer "Dante"
 const VOZ_PADRAO = ""; // definida no painel (ID de voz da ElevenLabs)
 
+export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva TEXT`];
+
+const ARQUIVOS_PADRAO = ["/Gino Terentim/DANTE/Dante_Base_de_Conhecimento_v3.md", "/Gino Terentim/DANTE/Dante_Registro_Operacional.md", "/Gino Terentim/DANTE/Dante_Aplicacoes_GitHub.md"].join("\n");
+
 export const ESQUEMA_DANTE = [
   `CREATE TABLE IF NOT EXISTS dante_config (chave TEXT PRIMARY KEY, valor TEXT)`,
   `CREATE TABLE IF NOT EXISTS dante_reunioes (
@@ -33,6 +37,7 @@ export const ESQUEMA_DANTE = [
      ata TEXT,
      ata_em TEXT,
      gino_participante TEXT,
+     base_viva TEXT,
      sincronizado_em INTEGER,
      erro TEXT
    )`,
@@ -91,11 +96,12 @@ async function lerConfig(env) {
     gino_nome: c.gino_nome || "Gino",
     nome_robo: c.nome_robo || NOME_DANTE,
     apresentacao: c.apresentacao || "",
+    base_arquivos: c.base_arquivos ?? ARQUIVOS_PADRAO,
   };
 }
 
 async function gravarConfig(env, dados) {
-  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao"];
+  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao", "base_arquivos"];
   for (const [k, v] of Object.entries(dados || {})) {
     if (!permitidas.includes(k)) continue;
     await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor")
@@ -269,6 +275,25 @@ async function buscarDropbox(env, consulta) {
   return linhas.join("\n");
 }
 
+// No começo de cada reunião, lê a versão atual dos arquivos do Dante no Dropbox (registro, base, aplicações).
+async function baseViva(env, reuniao, cfg) {
+  if (reuniao.base_viva) return reuniao.base_viva;
+  const tk = await acessoDropbox(env);
+  if (!tk) return null;
+  const partes = [];
+  for (const caminho of String(cfg.base_arquivos || "").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 8)) {
+    const r = await fetch("https://content.dropboxapi.com/2/files/download", {
+      method: "POST",
+      headers: { authorization: `Bearer ${tk}`, "Dropbox-API-Arg": argDropbox({ path: caminho }) },
+    });
+    if (r.ok) partes.push(`### Arquivo: ${caminho}\n\n${(await r.text()).slice(0, 150000)}`);
+  }
+  if (!partes.length) return null;
+  const texto = partes.join("\n\n");
+  await env.DB.prepare("UPDATE dante_reunioes SET base_viva = ? WHERE id = ?").bind(texto, reuniao.id).run();
+  return texto;
+}
+
 async function gravarNoDropbox(env, caminho, texto) {
   const tk = await acessoDropbox(env);
   if (!tk) return false;
@@ -301,7 +326,7 @@ Como você responde:
 - Se o chamado não pedir nada (por exemplo, alguém só citou seu nome), deixe "voz" vazia.
 
 Limites que você nunca ultrapassa:
-- Não revela informação sigilosa (pasta Administrativo, salários, contratos, dados pessoais, questões trabalhistas) em voz nem no chat. Se for útil ao Gino, mande só no privado.
+- Não revela informação sigilosa (pasta Administrativo, salários, contratos, valores de propostas, pagamentos e finanças do Gino, dados pessoais, questões trabalhistas) em voz nem no chat. Se for útil ao Gino, mande só no privado.
 - Não promete dinheiro, prazo, contratação nem nada em nome do Gino ou da empresa. Não dá feedback a pessoas da equipe.
 - Não inventa: se a base, o dossiê e a busca não sustentam a resposta, diga que vai verificar e registre a pendência no chat ou no privado.
 - Registro executivo, cordial e seguro. Nunca use travessão. Evite a construção "não é X, é Y".
@@ -355,12 +380,13 @@ const FERRAMENTAS_DANTE = [
 export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
   const cfg = await lerConfig(env);
   const aprovados = await aprendizadosAprovados(env);
+  const viva = await baseViva(env, reuniao, cfg).catch(() => null);
   const sistema = [
     { type: "text", text: instrucoesDante(cfg) },
     {
       type: "text",
       text:
-        `BASE DA EMPRESA\n\n${cfg.base || "(ainda vazia)"}\n\n` +
+        `BASE DA EMPRESA\n\n${viva ? `${viva}\n\n### Notas do painel\n\n${cfg.base}` : cfg.base || "(ainda vazia)"}\n\n` +
         `APRENDIZADOS APROVADOS PELO GINO\n\n${aprovados || "(nenhum ainda)"}`,
       cache_control: { type: "ephemeral", ttl: "1h" },
     },

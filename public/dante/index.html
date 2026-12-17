@@ -283,6 +283,10 @@ async function inicio() {
         <h3 style="margin-top:0">Base da empresa</h3>
         <p class="ajuda">O que o Dante sabe em toda reunião: quem é quem, clientes, frentes, regras e limites. Peça a Claude no chat para montar a partir da pasta DANTE e atualizar.</p>
         <textarea class="campo" id="b-base" style="min-height:320px">${esc(c.base)}</textarea>
+        <label class="btn btn-pequeno" style="margin-top:8px">Acrescentar arquivo de texto (.md, .txt)<input type="file" id="b-arq" accept=".md,.txt,text/*" multiple class="oculto"></label>
+        <label class="rotulo" style="margin-top:14px">Arquivos do Dropbox lidos no início de cada reunião (um por linha)</label>
+        <textarea class="campo" id="b-arquivos" style="min-height:80px">${esc(c.base_arquivos)}</textarea>
+        <div class="ajuda">${d.dropbox_pronto ? "Com o Dropbox liberado, o Dante lê a versão do dia destes arquivos em cada reunião." : "Quando o Dropbox for liberado, o Dante passa a ler a versão do dia destes arquivos. Até lá, usa o texto acima."}</div>
         <div class="form-grade" style="margin-top:12px">
           <div><label class="rotulo">ID da voz (ElevenLabs)</label><input class="campo" id="b-voz" value="${esc(c.voz_id)}"></div>
           <div><label class="rotulo">Nome do Gino nas reuniões</label><input class="campo" id="b-gino" value="${esc(c.gino_nome)}"><div class="ajuda">Para o Dante saber para quem mandar os recados privados.</div></div>
@@ -291,7 +295,8 @@ async function inicio() {
         </div>
         <div style="display:flex;margin-top:12px"><span style="flex:1"></span><button class="btn btn-principal" id="b-salvar">Salvar</button></div>
       </div>`;
-    $("#b-salvar").onclick = async () => { await chamar("/api/dante/config", { method: "PUT", body: JSON.stringify({ base: $("#b-base").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value }) }); toast("Salvo."); inicio(); };
+    $("#b-arq").onchange = async (ev) => { const ta = $("#b-base"); for (const f of ev.target.files) { const t = await f.text(); ta.value += `${ta.value ? "\n\n" : ""}${t}`; } toast("Arquivo acrescentado. Confira e clique em Salvar."); };
+    $("#b-salvar").onclick = async () => { await chamar("/api/dante/config", { method: "PUT", body: JSON.stringify({ base: $("#b-base").value, base_arquivos: $("#b-arquivos").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value }) }); toast("Salvo."); inicio(); };
   }
 }
 
