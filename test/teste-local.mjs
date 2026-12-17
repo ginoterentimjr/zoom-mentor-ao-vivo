@@ -259,7 +259,7 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
   r = await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: true } });
   assert.equal(r.status, 200);
   r = await req(`/api/cursos/${cursoId}/renovar`, { method: "POST" });
-  assert.equal(r.j.renovadas.filter((x) => x.config === "animado|audio|v2").length, 1, "entrada agendada passa a acompanhar a aula");
+  assert.equal(r.j.renovadas.filter((x) => x.config.startsWith("animado|audio|v2")).length, 1, "entrada agendada passa a acompanhar a aula");
   r = await req(`/api/cursos/${cursoId}/entrar`, { method: "POST", corpo: {} });
   const sidAula = r.j.sessao_id;
   const cria = chamadas.filter((x) => x.url.endsWith("/bot/")).at(-1).corpo;

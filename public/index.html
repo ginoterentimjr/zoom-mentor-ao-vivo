@@ -416,12 +416,12 @@ function desenharCabecalhoCurso() {
         <input class="campo" type="datetime-local" id="quando" style="width:auto">
         <button class="btn" id="agendar">Agendar entrada</button>
       </div>
-      ${agendadas.length ? `<ul class="lista-agenda">${agendadas.map((s) => `<li>${selo("agendada")}<b>${esc(fmtAgenda(s.agendada_para))}</b><span class="ajuda" style="margin:0 0 0 8px">${(s.avatar || "foto") === "animado" ? "câmera animada" : "foto parada"}${(s.config_robo || "").endsWith("|audio") ? " · acompanha a aula" : ""}</span><span class="espaco"></span><button class="btn btn-pequeno" data-cancelar="${s.id}">Cancelar</button></li>`).join("")}</ul>` : ""}
+      ${agendadas.length ? `<ul class="lista-agenda">${agendadas.map((s) => `<li>${selo("agendada")}<b>${esc(fmtAgenda(s.agendada_para))}</b><span class="ajuda" style="margin:0 0 0 8px">${(s.avatar || "foto") === "animado" ? "câmera animada" : "foto parada"}${(s.config_robo || "").includes("|audio") ? " · acompanha a aula" : ""}</span><span class="espaco"></span><button class="btn btn-pequeno" data-cancelar="${s.id}">Cancelar</button></li>`).join("")}</ul>` : ""}
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px">
         <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="avatar-animado" ${c.avatar_animado !== 0 ? "checked" : ""}> Câmera animada (o mentor pisca, olha e respira)</label>
         <a class="btn btn-pequeno" href="/mentor/agente.html" target="_blank">Ver a animação</a>
         <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="acompanhar-aula" ${c.acompanhar_aula ? "checked" : ""}> Acompanhar a aula pelo áudio (curiosidades e dicas de prova no chat)</label>
-        ${agendadas.some((s) => (s.config_robo || `${s.avatar || "foto"}|chat`) !== `${c.avatar_animado !== 0 ? "animado" : "foto"}|${c.acompanhar_aula ? "audio" : "chat"}`) ? `<button class="btn btn-pequeno btn-principal" id="renovar">Atualizar as entradas agendadas</button>` : ""}
+        ${agendadas.some((s) => (s.config_robo || `${s.avatar || "foto"}|chat`) !== `${c.avatar_animado !== 0 ? "animado" : "foto"}|${c.acompanhar_aula ? "audio" : "chat"}|v2|${c.nome_robo}`) ? `<button class="btn btn-pequeno btn-principal" id="renovar">Atualizar as entradas agendadas</button>` : ""}
       </div>
     </div>`);
   $("#avatar-animado").onchange = async (ev) => {

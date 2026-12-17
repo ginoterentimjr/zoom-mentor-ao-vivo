@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.6";
+const VERSAO = "2.7.7";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -337,7 +337,12 @@ async function fotoDoCurso(env, origem, curso) {
 
 // Assinatura da configuração do robô: câmera (animada ou foto) e se acompanha o áudio da aula.
 function configRobo(curso) {
-  return `${curso.avatar_animado !== 0 ? "animado" : "foto"}|${curso.acompanhar_aula ? "audio" : "chat"}|v2`;
+  return `${curso.avatar_animado !== 0 ? "animado" : "foto"}|${curso.acompanhar_aula ? "audio" : "chat"}|v2|${curso.nome_robo}`;
+}
+// O robô nunca responde a si mesmo, mesmo depois de trocar de nome: qualquer participante "(IA)" é um robô.
+function ehNomeDoRobo(nome, curso) {
+  const n = String(nome || "").trim();
+  return n === String(curso.nome_robo || "").trim() || /\(IA\)\s*$/i.test(n);
 }
 function configDaSessao(s) {
   return s.config_robo || `${s.avatar || "foto"}|chat`;
@@ -981,7 +986,7 @@ async function webhookRecall(request, env, ctx) {
     if (!texto) return json({ ok: true });
     const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first();
     if (!curso) return json({ ok: true });
-    if ((d.participant?.name || "").trim() === curso.nome_robo.trim()) return json({ ok: true });
+    if (ehNomeDoRobo(d.participant?.name, curso)) return json({ ok: true });
     if (sessao.status !== "ao_vivo" && !["encerrada", "erro"].includes(sessao.status)) await atualizarStatusSessao(env, sessao, "in_call_recording", "fala_recebida");
     if (!sessao.professor_participante && d.participant?.id != null && (d.participant?.is_host || /\bgino\b/i.test(d.participant?.name || ""))) {
       await env.DB.prepare("UPDATE sessoes SET professor_participante = ? WHERE id = ?").bind(String(d.participant.id), sessao.id).run();
@@ -1012,7 +1017,7 @@ async function webhookRecall(request, env, ctx) {
   }
 
   // Ignora as mensagens do próprio robô.
-  const ehRobo = (participante.name || "").trim() === curso.nome_robo.trim();
+  const ehRobo = ehNomeDoRobo(participante.name, curso);
   const momento = d.timestamp?.absolute || agora();
   const chave = await sha256Hex(`${botId}|${participante.id}|${momento}|${texto}`);
   // Mensagem privada ao robô sempre recebe atenção: o filtro de triviais vale só para o chat aberto.
