@@ -260,3 +260,11 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   ok(!precisaDoModeloPrincipal({ texto: "Boa noite, falando de SP" }), "cumprimento passa pela triagem");
   console.log("Triagem ok.");
 }
+
+{
+  const { pareceDuvida } = await import("../src/index.js").then((m) => m._teste);
+  const ok = (c, m) => { if (!c) { console.error("FALHOU:", m); process.exit(1); } };
+  for (const x of ["facilitar", "cultura de experimentação", "Irão chegar todos juntos", "eu tenho", "Primeira vez", "segurança pra errar"]) ok(!pareceDuvida(x), "não é dúvida: " + x);
+  for (const x of ["Como diagnosticar um problemas", "Vamos ter acesso ao conteúdo gravado", "origem do problema?", "Qual a diferença entre PDCA e DCAP"]) ok(pareceDuvida(x), "parece dúvida: " + x);
+  console.log("Filtro de dúvidas ok.");
+}

@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.9.0";
+const VERSAO = "1.9.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -459,6 +459,14 @@ function precisaDoModeloPrincipal(msg) {
   if (/@?\b(mentor|rob[oô]|assistente)\b|\(ia\)|\bia\b\s*[,:?]/i.test(t)) return true; // chamou o robô
   return false;
 }
+// Sem ponto de interrogação e sem palavra de pergunta ou pedido, a mensagem não é dúvida: é resposta,
+// comentário ou opinião. Fica de fora sem consultar nenhum modelo.
+function pareceDuvida(texto) {
+  const t = String(texto || "").toLowerCase();
+  if (/\?/.test(t)) return true;
+  return /\b(como|qual|quais|quando|onde|aonde|quem|quanto|quantos|quantas|por ?qu[eê]|o que|pode|poderia|podem|consigo|conseguem|tem como|existe|h[aá] (algum|alguma|como)|d[uú]vida|explica|explicar|gostaria|algu[eé]m sabe|sabe se|vai ter|vai ficar|v[aã]o ser|ser[aá] que|preciso|devo|link|grava[cç][aã]o|gravad[oa]|certificado|slides?|material|workbook)\b/.test(t);
+}
+
 async function triagem(env, msg, historico = []) {
   const recentes = historico.slice(-6).map((m) => `${(m.autor || "Participante").split(" ")[0]}: ${String(m.texto || "").slice(0, 200)}`).join("\n");
   const corpo = {
@@ -468,6 +476,7 @@ async function triagem(env, msg, historico = []) {
       "Você faz a triagem do chat de uma aula ao vivo de Scrum, conduzida pelo professor Gino, que fala em voz alta e faz perguntas à turma. Um robô assistente responde no chat às dúvidas dos participantes. Decida se a MENSAGEM NOVA é uma pergunta genuína que o robô deve responder.\n" +
       "PERGUNTA: a pessoa tem uma dúvida e espera resposta: sobre o conteúdo (Scrum, ágil, tipos de problema, PDCA, Cynefin, provas PSM e PSPO) ou sobre o curso (gravação, slides, material, workbook, certificado, presença, horários, PDUs).\n" +
       "OUTRO: tudo o mais. Em especial: respostas às perguntas que o professor fez em voz alta (\"eu tenho\", \"primeira vez\", \"2027\", \"certa, errada e parcial\", opiniões e exemplos dados para a discussão, mesmo terminando com ponto de interrogação), cumprimentos, elogios, agradecimentos, relatos pessoais, comentários, piadas, conversa entre participantes, perguntas aos colegas (\"a imagem está embaçada para vocês também?\"), perguntas retóricas, reações e avisos.\n" +
+      "Mensagem curta que só nomeia um conceito ou dá um exemplo é OUTRO. Na dúvida, OUTRO.\n" +
       "Responda só PERGUNTA ou OUTRO.",
     messages: [{ role: "user", content: (recentes ? `Chat recente:\n${recentes}\n\n` : "") + `MENSAGEM NOVA de ${(msg.autor || "Participante").split(" ")[0]}: ${String(msg.texto || "").slice(0, 600)}` }],
   };
@@ -489,6 +498,9 @@ async function triagem(env, msg, historico = []) {
 
 async function decidirEResponder(env, curso, historico, msg) {
   if (!precisaDoModeloPrincipal(msg)) {
+    if (!pareceDuvida(msg.texto)) {
+      return { decisao: "ignorar", motivo: "Filtro: sem pergunta nem pedido (resposta, comentário ou opinião).", resposta: "", modelo: null, tokensEntrada: 0, tokensSaida: 0, triagem: true };
+    }
     const t = await triagem(env, msg, historico).catch(() => ({ social: false }));
     if (t.social) {
       return { decisao: "ignorar", motivo: "Triagem: não é uma pergunta que peça resposta do robô.", resposta: "", modelo: t.modelo, tokensEntrada: t.tokensEntrada, tokensSaida: t.tokensSaida, triagem: true };
@@ -938,7 +950,7 @@ async function api(request, env, ctx, url) {
 
     if (acao === "/simular_lote" && metodo === "POST") {
       const b = await request.json().catch(() => ({}));
-      const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 30);
+      const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 20);
       if (!itens.length) return erro("Nenhuma pergunta no lote.");
       const resultados = new Array(itens.length);
       let proximo = 0;
@@ -1150,4 +1162,4 @@ export default {
 };
 
 // Exportado para os testes locais.
-export const _teste = { precisaDoModeloPrincipal, mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
+export const _teste = { pareceDuvida, precisaDoModeloPrincipal, mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
