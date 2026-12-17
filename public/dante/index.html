@@ -197,7 +197,7 @@ async function inicio() {
   desenharChips(d);
   const propostos = d.aprendizados.filter((a) => a.status === "proposto");
   const aprovados = d.aprendizados.filter((a) => a.status === "aprovado");
-  const abas = [["agenda", "Agenda"], ["reunioes", "Reuniões"], ["aprendizados", "Aprendizados", propostos.length], ["base", "Base e voz"]];
+  const abas = [["agenda", "Agenda"], ["transcricoes", "Transcrições"], ["reunioes", "Nova reunião"], ["aprendizados", "Aprendizados", propostos.length], ["evolucao", "Evolução", d.sugestoes_pendentes], ["base", "Base e voz"]];
   app.innerHTML = `<nav class="abas">${abas.map(([k, t, n]) => `<button class="aba ${estado.aba === k ? "atual" : ""}" data-a="${k}">${t}${n ? `<small>${n}</small>` : ""}</button>`).join("")}</nav><div id="conteudo"></div>`;
   app.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => { estado.aba = b.dataset.a; inicio(); }));
   const alvo = $("#conteudo");
@@ -223,6 +223,65 @@ async function inicio() {
       </div>`;
     $("#t-ir").onclick = () => testar($("#t-txt").value, $("#t-res"), $("#t-ir"));
     carregarAgenda(d);
+  } else if (estado.aba === "transcricoes") {
+    alvo.innerHTML = `
+      <section class="cartao" style="margin-bottom:20px">
+        <div class="sobrancelha">01 · Pergunte às reuniões</div>
+        <h2>O que foi dito, <em>quando e por quem</em></h2>
+        <p class="ajuda">Exemplos: "Em que reunião falamos do prazo da Câmara?", "O que a Thais combinou comigo esta semana?", "Quais decisões tomamos sobre o MBA em dezembro?"</p>
+        <div style="display:flex;gap:8px;margin-top:14px"><input class="campo" id="p-txt" placeholder="Pergunte em linguagem natural"><button class="btn btn-laranja" id="p-ir">Perguntar</button></div>
+        <div id="p-res" style="margin-top:12px"></div>
+      </section>
+      <section class="cartao">
+        <div class="sobrancelha">02 · Arquivo</div>
+        <h2>Todas as <em>reuniões</em></h2>
+        <div style="display:grid;grid-template-columns:1.4fr 1fr auto;gap:8px;margin-top:14px">
+          <input class="campo" id="f-q" placeholder="Assunto (título, ata ou transcrição)">
+          <input class="campo" id="f-p" placeholder="Participante">
+          <button class="btn btn-tinta" id="f-ir">Buscar</button>
+        </div>
+        <div id="lista-arq" style="margin-top:12px"><p class="vazio">Carregando...</p></div>
+      </section>`;
+    const carregar = async () => {
+      const q = encodeURIComponent($("#f-q").value), pp = encodeURIComponent($("#f-p").value);
+      const r = await chamar(`/api/dante/arquivo?q=${q}&participante=${pp}`);
+      $("#lista-arq").innerHTML = r.reunioes.map((x) => `<div class="item" style="cursor:pointer;align-items:flex-start" data-r="${x.id}"><div class="t"><b>${esc(x.titulo)}</b><small>${fmtData(x.inicio || x.agendada_para || x.criada_em)} · ${x.falas} falas${x.participantes.length ? " · " + esc(x.participantes.join(", ")) : ""}</small>${x.resumo ? `<small style="color:var(--corpo);margin-top:3px">${esc(x.resumo)}</small>` : ""}</div>${selo(x.status)}</div>`).join("") || `<p class="vazio">Nenhuma reunião encontrada.</p>`;
+      $("#lista-arq").querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => (location.hash = `#/r/${el.dataset.r}`)));
+    };
+    $("#f-ir").onclick = carregar;
+    ["#f-q", "#f-p"].forEach((k) => ($(k).onkeydown = (e) => e.key === "Enter" && carregar()));
+    $("#p-ir").onclick = async (ev) => {
+      ev.target.disabled = true; $("#p-res").innerHTML = `<p class="vazio">Procurando nas reuniões...</p>`;
+      try {
+        const r = await chamar("/api/dante/pesquisar", { method: "POST", body: JSON.stringify({ pergunta: $("#p-txt").value }) });
+        $("#p-res").innerHTML = `<div class="interv"><div class="v" style="white-space:pre-wrap">${esc(r.resposta)}</div>${r.reunioes.length ? `<div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap">${r.reunioes.map((x) => `<a class="btn btn-pequeno" href="#/r/${x.id}">#${x.id} ${esc(x.titulo)} · ${esc(x.data)}</a>`).join("")}</div>` : ""}</div>`;
+      } catch (e) { $("#p-res").innerHTML = `<div class="aviso">${esc(e.message)}</div>`; }
+      ev.target.disabled = false;
+    };
+    $("#p-txt").onkeydown = (e) => e.key === "Enter" && $("#p-ir").click();
+    carregar();
+  } else if (estado.aba === "evolucao") {
+    const r = await chamar("/api/dante/sugestoes");
+    const pend = r.sugestoes.filter((x) => x.status === "proposta"), ok = r.sugestoes.filter((x) => ["aprovada", "feita"].includes(x.status));
+    alvo.innerHTML = `
+      <div class="grade">
+        <section class="cartao">
+          <div class="sobrancelha">01 · Sugestões do Dante</div>
+          <h2>O que me faltou nas <em>reuniões</em></h2>
+          <p class="ajuda">Depois de cada reunião, o Dante diz o que lhe faltou para aconselhar melhor. O que você aprova vai para a lista de evolução, também no Dropbox (DANTE/Reunioes/_Evolucao_do_Dante.md).</p>
+          <div style="margin-top:10px">${pend.map((x) => `<div class="item" style="align-items:flex-start"><div class="t"><b>${esc(x.texto)}</b><small>${esc(x.motivo || "")}${x.titulo ? ` · #${x.reuniao_id} ${esc(x.titulo)}` : ""}</small></div><div style="display:flex;flex-direction:column;gap:6px"><button class="btn btn-pequeno btn-laranja" data-s="${x.id}" data-st="aprovada">Aprovar</button><button class="btn btn-pequeno btn-perigo" data-s="${x.id}" data-st="recusada">Recusar</button></div></div>`).join("") || `<p class="vazio">Nenhuma sugestão pendente.</p>`}</div>
+        </section>
+        <section class="cartao">
+          <div class="sobrancelha">02 · Lista de evolução</div>
+          <h2>O que vamos <em>construir</em></h2>
+          <label class="rotulo">Ideia sua</label>
+          <textarea class="campo" id="nova-sg" style="min-height:64px;font-size:14px" placeholder="Ler o CRM antes de reuniões comerciais."></textarea>
+          <div class="linha-acoes" style="margin-top:8px"><span class="espaco"></span><button class="btn btn-pequeno btn-tinta" id="add-sg">Incluir</button></div>
+          <div style="margin-top:8px">${ok.map((x) => `<div class="item"><div class="t">${esc(x.texto)}<small>${x.status === "feita" ? "feita" : "a fazer"}${x.titulo ? ` · #${x.reuniao_id} ${esc(x.titulo)}` : ""}</small></div>${x.status === "aprovada" ? `<button class="btn btn-pequeno" data-s="${x.id}" data-st="feita">Feita</button>` : ""}</div>`).join("") || `<p class="vazio">Nada aprovado ainda.</p>`}</div>
+        </section>
+      </div>`;
+    alvo.querySelectorAll("[data-s]").forEach((b) => (b.onclick = async () => { await chamar(`/api/dante/sugestoes/${b.dataset.s}`, { method: "PATCH", body: JSON.stringify({ status: b.dataset.st }) }); inicio(); }));
+    $("#add-sg").onclick = async () => { await chamar("/api/dante/sugestoes", { method: "POST", body: JSON.stringify({ texto: $("#nova-sg").value }) }); inicio(); };
   } else if (estado.aba === "reunioes") {
     alvo.innerHTML = `
       <div class="grade">
@@ -237,7 +296,7 @@ async function inicio() {
           <div class="linha-acoes"><span class="espaco"></span><button class="btn btn-laranja" id="n-ir">Colocar o Dante</button></div>
         </section>
         <section class="cartao">
-          <div class="sobrancelha">02 · Histórico</div>
+          <div class="sobrancelha">02 · Últimas</div>
           <h2>Reuniões do <em>Dante</em></h2>
           <div style="margin-top:10px">${d.reunioes.map((r) => `<div class="item" style="cursor:pointer" data-r="${r.id}"><div class="t"><b>${esc(r.titulo)}</b><small>${fmtData(r.agendada_para || r.inicio || r.criada_em)}${r.ata_em ? " · ata pronta" : ""}</small></div>${selo(r.status)}</div>`).join("") || `<p class="vazio">Nenhuma reunião ainda.</p>`}</div>
         </section>
@@ -298,7 +357,15 @@ async function inicio() {
             <input class="campo" id="b-ics" type="password" placeholder="${c.agenda_configurada ? "Conectada. Cole outro endereço para trocar." : "https://calendar.google.com/calendar/ical/.../basic.ics"}">
           </div>
           <div class="cartao">
-            <div class="sobrancelha">03 · Voz e apresentação</div>
+            <div class="sobrancelha">03 · Acesso dos outros Dantes</div>
+            <h2>Chave de <em>leitura</em></h2>
+            <p class="ajuda">Os Dantes do Claude leem as atas e as transcrições em DANTE/Reunioes, no Dropbox. Para o Dante do GPT, gere uma chave de leitura e use a especificação abaixo numa Action.</p>
+            <p class="ajuda">Especificação: <a href="/api/dante-externo/openapi.json" target="_blank">/api/dante-externo/openapi.json</a>${d.chave_externa_em ? ` · chave atual gerada em ${fmtData(d.chave_externa_em)}` : ""}</p>
+            <div class="linha-acoes"><button class="btn btn-pequeno btn-tinta" id="b-chave">${d.chave_externa_em ? "Gerar nova chave (invalida a anterior)" : "Gerar chave"}</button></div>
+            <div id="b-chave-res"></div>
+          </div>
+          <div class="cartao">
+            <div class="sobrancelha">04 · Voz e apresentação</div>
             <h2>Como ele se <em>apresenta</em></h2>
             <label class="rotulo">Nome na reunião</label><input class="campo" id="b-nome" value="${esc(c.nome_robo)}">
             <label class="rotulo">Seu nome nas reuniões</label><input class="campo" id="b-gino" value="${esc(c.gino_nome)}">
@@ -313,6 +380,11 @@ async function inicio() {
         </section>
       </div>`;
     $("#b-arq").onchange = async (ev) => { const ta = $("#b-base"); for (const f of ev.target.files) { const t = await f.text(); ta.value += `${ta.value ? "\n\n" : ""}${t}`; } toast("Arquivo acrescentado. Confira e clique em Salvar."); };
+    $("#b-chave").onclick = async () => {
+      if (!confirm("Gerar uma nova chave? A anterior deixa de funcionar.")) return;
+      const r = await chamar("/api/dante/chave_externa", { method: "POST" });
+      $("#b-chave-res").innerHTML = `<div class="aviso" style="margin-top:12px;background:#FDF1EA;color:var(--tinta)"><b>Copie agora, ela não aparece de novo:</b><br><code style="word-break:break-all;font-size:13px">${esc(r.chave)}</code></div>`;
+    };
     $("#b-salvar").onclick = async () => {
       const corpo = { base: $("#b-base").value, base_arquivos: $("#b-arquivos").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value, proativo: $("#b-proativo").checked ? "sim" : "nao" };
       const ics = $("#b-ics").value.trim(); if (ics) corpo.agenda_ics = ics;
@@ -370,6 +442,7 @@ async function paginaReuniao(id) {
         <h2 style="font-size:26px">${esc(r.titulo)}</h2><p class="ajuda" style="word-break:break-all">${esc(r.link)}</p></div>
       ${selo(r.status)}
       ${aberta ? `<button class="btn btn-perigo" id="sair">${r.status === "agendada" ? "Cancelar a entrada" : "Tirar o Dante"}</button>` : ""}
+      <a class="btn" href="/api/dante/reunioes/${r.id}/transcricao">Baixar transcrição</a>
       ${r.status === "encerrada" ? `<button class="btn btn-tinta" id="ata">${r.ata ? "Refazer a ata" : "Gerar a ata"}</button>` : ""}
     </div>
     ${r.erro ? `<div class="aviso">${esc(r.erro)}</div>` : ""}
@@ -390,7 +463,10 @@ async function paginaReuniao(id) {
         <div class="cartao"><div class="sobrancelha">03 · Dossiê</div><h2>Contexto da <em>reunião</em></h2>
           <textarea class="campo" id="dossie" style="margin-top:12px">${esc(r.dossie || "")}</textarea>
           <div class="linha-acoes"><span class="espaco"></span><button class="btn btn-pequeno btn-tinta" id="salvar-dossie">Salvar dossiê</button></div></div>
-        ${r.ata ? `<div class="cartao"><div class="sobrancelha">04 · Ata</div><h2>Ata da <em>reunião</em></h2><div class="ata" style="margin-top:12px">${esc(r.ata)}</div></div>` : ""}
+        ${(() => { let j = {}; try { j = JSON.parse(r.ata_json || "{}"); } catch {} return (j.encaminhamentos?.length || j.agendamentos?.length) ? `<div class="cartao"><div class="sobrancelha">04 · Encaminhamentos</div><h2>Próximos <em>passos</em></h2>
+          ${(j.encaminhamentos || []).map((e) => `<div class="item"><div class="t"><b>${esc(e.acao)}</b><small>${esc([e.responsavel, e.prazo].filter(Boolean).join(" · "))}</small></div></div>`).join("")}
+          ${(j.agendamentos || []).map((a) => `<div class="item"><div class="t"><b>${esc(a.titulo)}</b><small>${fmtData(a.inicio)}${a.conflitos?.length ? ` · choca com ${esc(a.conflitos.join("; "))}` : ""}</small></div>${a.link ? `<a class="btn btn-pequeno btn-laranja" target="_blank" href="${esc(a.link)}">Adicionar à agenda</a>` : ""}</div>`).join("")}</div>` : ""; })()}
+        ${r.ata ? `<div class="cartao"><div class="sobrancelha">05 · Ata</div><h2>Ata da <em>reunião</em></h2><div class="ata" style="margin-top:12px">${esc(r.ata)}</div></div>` : ""}
       </section>
     </div>`;
   const tr = $("#transc"); if (tr) tr.scrollTop = noFim ? tr.scrollHeight : rolagem;

@@ -3,8 +3,9 @@
 // a Claude decide se responde, com base no caderno de cada curso.
 
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
+import { apiExterna } from "./reunioes.js";
 
-const VERSAO = "2.2.0";
+const VERSAO = "2.3.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1165,6 +1166,10 @@ export default {
         if (request.method !== "POST") return json({ ok: true, servico: "dante", versao: VERSAO });
         await garantirEsquema(env);
         return await webhookDante(request, env, ctx, url);
+      }
+      if (url.pathname.startsWith("/api/dante-externo/")) {
+        await garantirEsquema(env);
+        return await apiExterna(request, env, url);
       }
       if (url.pathname.startsWith("/api/dante-agente/")) {
         await garantirEsquema(env);

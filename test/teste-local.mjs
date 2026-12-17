@@ -43,6 +43,11 @@ globalThis.fetch = async (url, op = {}) => {
     const txt = JSON.parse(op.body).messages[0].content;
     return new Response(JSON.stringify({ model: "claude-haiku-5-5", content: [{ type: "text", text: /de SP|parab/i.test(txt) ? "SOCIAL" : "ANALISAR" }], usage: { input_tokens: 80, output_tokens: 2 } }), { status: 200 });
   }
+  if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "listar_reunioes")) {
+    const corpo = JSON.parse(op.body);
+    if (corpo.messages.length === 1) return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "b1", name: "buscar_trechos", input: { termos: "proposta BV" } }], usage: {} }), { status: 200 });
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "b2", name: "responder", input: { resposta: "Falamos da proposta do BV na reunião #1.", reunioes: [1] } }], usage: {} }), { status: 200 });
+  }
   if (String(url).includes("api.anthropic.com") && /AVALIAÇÃO/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
     globalThis.avaliacoesDante = (globalThis.avaliacoesDante || 0) + 1;
     return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "c1", name: "contribuir", input: globalThis.proximaContribuicao || { modo: "nada" } }], usage: { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 500 } }), { status: 200 });
@@ -387,5 +392,36 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   await req("/api/dante/config", { method: "PUT", corpo: { proativo: "sim" } });
   r = await req(`/api/dante/reunioes/${rid2}/baixar_mao`, { method: "POST" });
   ok(r.j.ok, "baixar a mão pelo painel");
-  console.log("Dante ok (com mão levantada).");
+  // Arquivo, busca com IA e API externa
+  let arq = await req("/api/dante/arquivo?q=proposta");
+  ok(arq.j.reunioes.some((x) => x.id === rid) && arq.j.reunioes.find((x) => x.id === rid).participantes.includes("Thais Massini"), "arquivo encontra pelo assunto, com participantes");
+  arq = await req("/api/dante/arquivo?participante=Thais");
+  ok(arq.j.reunioes.length >= 1, "arquivo encontra pelo participante");
+  arq = await req("/api/dante/arquivo?q=inexistentexyz");
+  ok(arq.j.reunioes.length === 0, "busca vazia");
+  const pq = await req("/api/dante/pesquisar", { method: "POST", corpo: { pergunta: "Onde falamos da proposta do BV?" } });
+  ok(pq.j.ok && /BV/.test(pq.j.resposta) && pq.j.reunioes[0].id === 1, "pergunte às reuniões");
+  const tr = await worker.fetch(new Request(base + `/api/dante/reunioes/${rid}/transcricao`, { headers: { cookie } }), env, ctx);
+  const trTxt = await tr.text();
+  ok(tr.status === 200 && /Transcrição completa/.test(trTxt) && /proposta do BV/.test(trTxt), "baixar transcrição");
+  let ex = await worker.fetch(new Request(base + "/api/dante-externo/reunioes"), env, ctx);
+  ok(ex.status === 401, "API externa sem chave");
+  ex = await worker.fetch(new Request(base + "/api/dante-externo/openapi.json"), env, ctx);
+  ok(ex.status === 200 && (await ex.json()).paths["/pesquisar"], "especificação pública");
+  const ch = await req("/api/dante/chave_externa", { method: "POST" });
+  ok(/^dante_/.test(ch.j.chave), "chave gerada");
+  ex = await worker.fetch(new Request(base + "/api/dante-externo/reunioes?q=BV", { headers: { authorization: `Bearer ${ch.j.chave}` } }), env, ctx);
+  const exj = await ex.json();
+  ok(ex.status === 200 && exj.reunioes.length >= 1, "API externa lista");
+  ex = await worker.fetch(new Request(base + `/api/dante-externo/reunioes/${rid}`, { headers: { authorization: `Bearer ${ch.j.chave}` } }), env, ctx);
+  const exd = await ex.json();
+  ok(exd.reuniao.transcricao.includes("proposta do BV") && !("token" in exd.reuniao), "API externa detalhe sem token");
+  const ch2 = await req("/api/dante/chave_externa", { method: "POST" });
+  ex = await worker.fetch(new Request(base + "/api/dante-externo/reunioes", { headers: { authorization: `Bearer ${ch.j.chave}` } }), env, ctx);
+  ok(ex.status === 401 && ch2.j.chave !== ch.j.chave, "chave antiga invalidada");
+  // Sugestões de evolução
+  await req("/api/dante/sugestoes", { method: "POST", corpo: { texto: "Ler o CRM antes de reuniões comerciais." } });
+  const sg = await req("/api/dante/sugestoes");
+  ok(sg.j.sugestoes.some((x) => x.status === "aprovada"), "sugestão do Gino entra aprovada");
+  console.log("Dante ok (com mão levantada, arquivo, busca e API).");
 }

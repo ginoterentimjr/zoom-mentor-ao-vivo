@@ -7,6 +7,7 @@
 // e /api/dante-agente/* (a página do avatar, autenticada pelo token da reunião).
 
 import { lerAgenda } from "./agenda.js";
+import { publicarReuniaoNoDropbox, prepararAgendamentos, listarReunioes, pesquisarReunioes, detalheReuniao, arquivoDaReuniao, gerarChaveExterna } from "./reunioes.js";
 import { json, erro, agora, horaBrasilia, recall, enviarNoChat, limparTexto, statusDoCodigo, sha256Hex, bytesParaBase64Url } from "./index.js";
 
 export const NOME_DANTE = "Dante (IA)";
@@ -23,6 +24,7 @@ export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva
   `ALTER TABLE dante_reunioes ADD COLUMN avaliado_em INTEGER`,
   `ALTER TABLE dante_reunioes ADD COLUMN avaliado_ate INTEGER`,
   `ALTER TABLE dante_reunioes ADD COLUMN contribuiu_em INTEGER`,
+  `ALTER TABLE dante_reunioes ADD COLUMN ata_json TEXT`,
 ];
 
 // Contribuição por iniciativa própria: a cada minuto de conversa, o Dante avalia se tem algo a acrescentar.
@@ -86,6 +88,15 @@ export const ESQUEMA_DANTE = [
      erro TEXT
    )`,
   `CREATE INDEX IF NOT EXISTS dante_interv_reuniao ON dante_intervencoes(reuniao_id, id)`,
+  `CREATE TABLE IF NOT EXISTS dante_sugestoes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     reuniao_id INTEGER,
+     texto TEXT NOT NULL,
+     motivo TEXT,
+     status TEXT NOT NULL DEFAULT 'proposta',
+     criada_em TEXT NOT NULL,
+     decidida_em TEXT
+   )`,
   `CREATE TABLE IF NOT EXISTS dante_aprendizados (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      reuniao_id INTEGER,
@@ -333,14 +344,14 @@ async function baseViva(env, reuniao, cfg) {
   return texto;
 }
 
-async function gravarNoDropbox(env, caminho, texto) {
+async function gravarNoDropbox(env, caminho, texto, modo = "add") {
   const tk = await acessoDropbox(env);
   if (!tk) return false;
   const r = await fetch("https://content.dropboxapi.com/2/files/upload", {
     method: "POST",
     headers: await cabecalhosDropbox(env, tk, {
       "content-type": "application/octet-stream",
-      "Dropbox-API-Arg": argDropbox({ path: caminho, mode: "add", autorename: true, mute: true }),
+      "Dropbox-API-Arg": argDropbox(modo === "overwrite" ? { path: caminho, mode: "overwrite", mute: true } : { path: caminho, mode: "add", autorename: true, mute: true }),
     }),
     body: new TextEncoder().encode(texto),
   });
@@ -778,49 +789,121 @@ export async function gerarAta(env, reuniaoId) {
   if (!falas?.length) return null;
   const transcricao = falas.map(linhaFala).join("\n").slice(-350000);
   const cfg = await lerConfig(env);
+  const { results: interv } = await env.DB.prepare("SELECT pergunta, voz, chat, status FROM dante_intervencoes WHERE reuniao_id = ? AND status != 'avaliou' ORDER BY id").bind(reuniaoId).all();
   const dados = await chamarClaude(env, {
     model: MODELO_ATA,
-    max_tokens: 6000,
+    max_tokens: 8000,
     system:
-      `Você é o ${cfg.nome_robo}, colaborador de operações da empresa Gino Terentim. Escreva a ata da reunião a partir da transcrição automática (que pode ter erros de reconhecimento: corrija nomes e termos pelo contexto e pela base). ` +
-      `Português do Brasil, registro executivo, sem travessão. Depois da ata, proponha aprendizados para o Dante: fatos estáveis sobre a empresa, as pessoas, os clientes e a forma de trabalhar do Gino que apareceram na reunião e que ajudarão nas próximas. Só o que foi dito; nada de inferência.\n\nBASE DA EMPRESA\n${cfg.base || "(vazia)"}`,
+      `Você é o ${cfg.nome_robo}, colaborador de operações e conselheiro da empresa Gino Terentim. Escreva a ata da reunião a partir da transcrição automática (que pode ter erros de reconhecimento: corrija nomes e termos pelo contexto e pela base). ` +
+      `Português do Brasil, registro executivo, sem travessão.\n` +
+      `- "resumo": uma frase com o assunto e o principal resultado.\n` +
+      `- "decisoes": o que foi decidido, uma frase por decisão. Só o que foi de fato decidido.\n` +
+      `- "encaminhamentos": cada ação combinada, com responsável e prazo quando ditos (prazo em texto, como "sexta, 19/12").\n` +
+      `- "agendamentos": só compromissos de agenda combinados com data e hora (próxima reunião, apresentação, entrega com horário). Use "inicio" em ISO 8601 com fuso -03:00. Sem hora definida, vai para encaminhamentos.\n` +
+      `- "aprendizados": fatos estáveis sobre a empresa, as pessoas, os clientes e a forma de trabalhar do Gino que apareceram e ajudarão nas próximas reuniões. Só o que foi dito.\n` +
+      `- "sugestoes": o que faltou a você nesta reunião para ser um conselheiro melhor (um dado ou um sistema que você não acessa, uma informação que não estava na base, uma capacidade nova). Uma sugestão concreta por item, com o motivo, ligado ao que aconteceu. Pode ficar vazio.\n\n` +
+      `BASE DA EMPRESA\n${cfg.base || "(vazia)"}`,
     messages: [
       {
         role: "user",
         content:
-          `Reunião: ${reuniao.titulo}\nData: ${horaBrasilia(reuniao.inicio || reuniao.criada_em, true)}\n\nTranscrição:\n${transcricao}\n\n` +
-          `Responda pela ferramenta "ata".`,
+          `Reunião: ${reuniao.titulo}\nData: ${horaBrasilia(reuniao.inicio || reuniao.criada_em, true)}\n\n` +
+          `Dossiê: ${reuniao.dossie || "(sem dossiê)"}\n\n` +
+          `O que você disse ou sinalizou na reunião:\n${(interv || []).map((i) => `- ${[i.pergunta, i.voz, i.chat].filter(Boolean).join(" | ")}`).join("\n") || "(nada)"}\n\n` +
+          `Transcrição:\n${transcricao}\n\nResponda pela ferramenta "ata".`,
       },
     ],
     tools: [
       {
         name: "ata",
-        description: "Ata da reunião e aprendizados propostos.",
+        description: "Ata estruturada da reunião.",
         input_schema: {
           type: "object",
           properties: {
-            ata: { type: "string", description: "Markdown: participantes, resumo, decisões, pendências (responsável e prazo), próximos passos." },
+            ata: { type: "string", description: "Markdown: participantes, resumo, pontos discutidos, decisões, pendências e próximos passos." },
+            resumo: { type: "string" },
+            decisoes: { type: "array", items: { type: "string" } },
+            encaminhamentos: { type: "array", items: { type: "object", properties: { acao: { type: "string" }, responsavel: { type: "string" }, prazo: { type: "string" } }, required: ["acao"] } },
+            agendamentos: {
+              type: "array",
+              items: { type: "object", properties: { titulo: { type: "string" }, inicio: { type: "string" }, duracao_min: { type: "integer" }, participantes: { type: "string" }, motivo: { type: "string" } }, required: ["titulo", "inicio"] },
+            },
             aprendizados: { type: "array", items: { type: "string" } },
+            sugestoes: { type: "array", items: { type: "object", properties: { texto: { type: "string" }, motivo: { type: "string" } }, required: ["texto"] } },
           },
-          required: ["ata"],
+          required: ["ata", "resumo"],
         },
       },
     ],
-    tool_choice: { type: "auto" },
+    tool_choice: { type: "tool", name: "ata" },
   });
   const saida = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "ata")?.input;
   if (!saida?.ata) return null;
   const ata = limparTexto(saida.ata);
-  await env.DB.prepare("UPDATE dante_reunioes SET ata = ?, ata_em = ? WHERE id = ?").bind(ata, agora(), reuniaoId).run();
+  const agendamentos = await prepararAgendamentos(env, reuniao, saida.agendamentos || []);
+  const estruturada = {
+    resumo: limparTexto(saida.resumo || ""),
+    decisoes: (saida.decisoes || []).map(limparTexto).filter(Boolean),
+    encaminhamentos: (saida.encaminhamentos || []).map((e) => ({ acao: limparTexto(e.acao || ""), responsavel: limparTexto(e.responsavel || ""), prazo: limparTexto(e.prazo || "") })).filter((e) => e.acao),
+    agendamentos,
+  };
+  await env.DB.prepare("UPDATE dante_reunioes SET ata = ?, ata_em = ?, ata_json = ? WHERE id = ?").bind(ata, agora(), JSON.stringify(estruturada), reuniaoId).run();
+  // Uma ata refeita não duplica aprendizados e sugestões ainda pendentes da mesma reunião.
+  await env.DB.prepare("DELETE FROM dante_aprendizados WHERE reuniao_id = ? AND status = 'proposto'").bind(reuniaoId).run();
+  await env.DB.prepare("DELETE FROM dante_sugestoes WHERE reuniao_id = ? AND status = 'proposta'").bind(reuniaoId).run();
   for (const a of (saida.aprendizados || []).slice(0, 12)) {
     await env.DB.prepare("INSERT INTO dante_aprendizados (reuniao_id, texto, origem, status, criado_em) VALUES (?, ?, ?, 'proposto', ?)")
       .bind(reuniaoId, limparTexto(a), `Ata de "${reuniao.titulo}"`, agora())
       .run();
   }
-  const data = (reuniao.inicio || reuniao.criada_em).slice(0, 10);
-  const nomeArquivo = `${data}_${reuniao.titulo}`.replace(/[^\p{L}\p{N} ._-]+/gu, "").slice(0, 90);
-  await gravarNoDropbox(env, `/Gino Terentim/DANTE/Reunioes/${nomeArquivo}.md`, `# Ata · ${reuniao.titulo}\n\n${ata}\n`).catch(() => false);
+  for (const sg of (saida.sugestoes || []).slice(0, 6)) {
+    if (!sg?.texto) continue;
+    await env.DB.prepare("INSERT INTO dante_sugestoes (reuniao_id, texto, motivo, status, criada_em) VALUES (?, ?, ?, 'proposta', ?)")
+      .bind(reuniaoId, limparTexto(sg.texto), limparTexto(sg.motivo || ""), agora())
+      .run();
+  }
+  const arquivo = await publicarReuniaoNoDropbox(env, reuniaoId).catch(() => null);
+  if (arquivo) {
+    estruturada.arquivo = arquivo;
+    await env.DB.prepare("UPDATE dante_reunioes SET ata_json = ? WHERE id = ?").bind(JSON.stringify(estruturada), reuniaoId).run();
+  }
+  await avisarAta(env, reuniaoId).catch(() => {});
   return ata;
+}
+
+// Entrega da ata ao Gino: o e-mail fica pronto em DANTE/Reunioes/Para enviar; uma tarefa agendada
+// do Claude envia para o Gino pelo Gmail e move o arquivo para DANTE/Reunioes/Enviadas.
+async function avisarAta(env, reuniaoId, origem = "https://zoom-mentor-ao-vivo.gino-bd3.workers.dev") {
+  const r = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(reuniaoId).first();
+  if (!r?.ata) return null;
+  let d = {};
+  try { d = JSON.parse(r.ata_json || "{}"); } catch {}
+  const { results: sug } = await env.DB.prepare("SELECT texto, motivo FROM dante_sugestoes WHERE reuniao_id = ? AND status = 'proposta'").bind(reuniaoId).all();
+  const data = horaBrasilia(r.inicio || r.criada_em, true);
+  const L = [`Assunto: Ata · ${r.titulo} · ${data}`, "", "Gino,", "", `segue a ata da reunião "${r.titulo}" (${data}).`, ""];
+  if (d.resumo) L.push(`**Em uma frase:** ${d.resumo}`, "");
+  if (d.decisoes?.length) L.push("## Decisões", "", ...d.decisoes.map((x) => `- ${x}`), "");
+  if (d.encaminhamentos?.length) L.push("## Encaminhamentos", "", ...d.encaminhamentos.map((e) => `- ${e.acao}${e.responsavel ? ` · ${e.responsavel}` : ""}${e.prazo ? ` · ${e.prazo}` : ""}`), "");
+  if (d.agendamentos?.length) {
+    L.push("## Posso agendar?", "", "Estes compromissos foram combinados na reunião. Um clique abre o evento pronto na sua agenda:", "");
+    for (const a of d.agendamentos) L.push(`- **${a.titulo}**, ${horaBrasilia(a.inicio, true)} (${a.duracao_min || 60} min)${a.participantes ? `, com ${a.participantes}` : ""}.${a.conflitos?.length ? ` Atenção: choca com ${a.conflitos.join("; ")}.` : ""} [Adicionar à agenda](${a.link})`);
+    L.push("");
+  }
+  L.push("## Ata completa", "", r.ata, "");
+  if (sug?.length) L.push("## O que me faltou nesta reunião", "", "Sugestões para eu evoluir. Aprove ou recuse no painel, na aba Evolução.", "", ...sug.map((x) => `- ${x.texto}${x.motivo ? ` (${x.motivo})` : ""}`), "");
+  L.push(`Transcrição completa e busca: ${origem}/dante/#/r/${r.id}`, d.arquivo ? `Arquivo no Dropbox: ${d.arquivo}` : "", "", "Dante");
+  const nome = `${(r.inicio || r.criada_em).slice(0, 10)}_Reuniao-${r.id}.md`;
+  return gravarNoDropbox(env, `/Gino Terentim/DANTE/Reunioes/Para enviar/${nome}`, L.filter((x) => x !== null).join("\n"), "overwrite");
+}
+
+// Lista de evolução aprovada, para o Gino e os outros Dantes.
+export async function gravarSugestoesNoDropbox(env) {
+  const { results } = await env.DB.prepare(
+    "SELECT s.*, r.titulo FROM dante_sugestoes s LEFT JOIN dante_reunioes r ON r.id = s.reuniao_id WHERE s.status IN ('aprovada','feita') ORDER BY s.id DESC"
+  ).all();
+  const linhas = ["# Evolução do Dante nas reuniões", "", "Sugestões que o próprio Dante fez depois das reuniões e que o Gino aprovou. Status: aprovada (a fazer) ou feita.", "", "| Sugestão | Motivo | Origem | Status |", "|---|---|---|---|"];
+  for (const x of results || []) linhas.push(`| ${x.texto} | ${x.motivo || ""} | ${x.titulo ? `#${x.reuniao_id} ${x.titulo}` : "painel"} | ${x.status} |`);
+  return gravarNoDropbox(env, "/Gino Terentim/DANTE/Reunioes/_Evolucao_do_Dante.md", linhas.join("\n") + "\n", "overwrite").catch(() => false);
 }
 
 // ---------------------------------------------------------------------------
@@ -841,6 +924,8 @@ export async function apiDante(request, env, ctx, url, origem) {
       ok: true,
       config: { ...cfg, agenda_ics: undefined, agenda_configurada: !!cfg.agenda_ics, base_tamanho: cfg.base.length },
       apresentacao_padrao: apresentacaoPadrao(cfg),
+      chave_externa_em: (await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'chave_externa_em'").first())?.valor || null,
+      sugestoes_pendentes: (await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_sugestoes WHERE status = 'proposta'").first())?.n || 0,
       reunioes,
       aprendizados,
       voz_pronta: !!env.ELEVENLABS_API_KEY && !!cfg.voz_id,
@@ -976,7 +1061,7 @@ export async function apiDante(request, env, ctx, url, origem) {
     if (!acao && metodo === "GET") {
       await sincronizarDante(env, ctx, reuniao);
       const atual = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(id).first();
-      const { results: falas } = await env.DB.prepare("SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id DESC LIMIT 400").bind(id).all();
+      const { results: falas } = await env.DB.prepare("SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id DESC LIMIT 3000").bind(id).all();
       const { results: intervencoes } = await env.DB.prepare("SELECT * FROM dante_intervencoes WHERE reuniao_id = ? AND status != 'avaliou' ORDER BY id DESC").bind(id).all();
       const avaliacoes = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status = 'avaliou'").bind(id).first();
       const { token, ...semToken } = atual;
@@ -1020,6 +1105,48 @@ export async function apiDante(request, env, ctx, url, origem) {
     }
   }
 
+  // Arquivo de reuniões, busca com IA, chave da API externa e sugestões de evolução
+  if (caminho === "/api/dante/arquivo" && metodo === "GET") {
+    const p = url.searchParams;
+    return json({ ok: true, reunioes: await listarReunioes(env, { q: p.get("q") || "", participante: p.get("participante") || "", limite: 200 }) });
+  }
+  if (caminho === "/api/dante/pesquisar" && metodo === "POST") {
+    const b = await request.json().catch(() => ({}));
+    try { return json({ ok: true, ...(await pesquisarReunioes(env, b.pergunta)) }); } catch (e) { return erro(e.message || String(e), 400); }
+  }
+  const mt = caminho.match(/^\/api\/dante\/reunioes\/(\d+)\/transcricao$/);
+  if (mt && metodo === "GET") {
+    const d = await detalheReuniao(env, Number(mt[1]));
+    if (!d) return erro("Reunião não encontrada.", 404);
+    const nome = `Reuniao-${d.id}.md`;
+    return new Response(arquivoDaReuniao(d), { headers: { "content-type": "text/markdown; charset=utf-8", "content-disposition": `attachment; filename="${nome}"`, "cache-control": "no-store" } });
+  }
+  if (caminho === "/api/dante/chave_externa" && metodo === "POST") {
+    return json({ ok: true, chave: await gerarChaveExterna(env), aviso: "Copie agora: a chave não aparece de novo." });
+  }
+  const msg = caminho.match(/^\/api\/dante\/sugestoes(?:\/(\d+))?$/);
+  if (msg) {
+    if (!msg[1] && metodo === "GET") {
+      const { results } = await env.DB.prepare("SELECT s.*, r.titulo FROM dante_sugestoes s LEFT JOIN dante_reunioes r ON r.id = s.reuniao_id ORDER BY s.id DESC LIMIT 200").all();
+      return json({ ok: true, sugestoes: results || [] });
+    }
+    if (!msg[1] && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const texto = limparTexto(b.texto || "");
+      if (!texto) return erro("Escreva a sugestão.");
+      await env.DB.prepare("INSERT INTO dante_sugestoes (texto, motivo, status, criada_em, decidida_em) VALUES (?, 'Gino, no painel', 'aprovada', ?, ?)").bind(texto, agora(), agora()).run();
+      ctx.waitUntil(gravarSugestoesNoDropbox(env));
+      return json({ ok: true });
+    }
+    if (msg[1] && metodo === "PATCH") {
+      const b = await request.json().catch(() => ({}));
+      if (!["aprovada", "recusada", "feita", "proposta"].includes(b.status)) return erro("Status inválido.");
+      await env.DB.prepare("UPDATE dante_sugestoes SET status = ?, texto = COALESCE(?, texto), decidida_em = ? WHERE id = ?").bind(b.status, b.texto ? limparTexto(b.texto) : null, agora(), Number(msg[1])).run();
+      ctx.waitUntil(gravarSugestoesNoDropbox(env));
+      return json({ ok: true });
+    }
+  }
+
   const ma = caminho.match(/^\/api\/dante\/aprendizados(?:\/(\d+))?$/);
   if (ma) {
     if (!ma[1] && metodo === "POST") {
@@ -1043,4 +1170,4 @@ export async function apiDante(request, env, ctx, url, origem) {
   return erro("Rota do Dante não encontrada.", 404);
 }
 
-export { apiAgente, sincronizarDante };
+export { apiAgente, sincronizarDante, chamarClaude, linhaFala, lerConfig, gravarNoDropbox };
