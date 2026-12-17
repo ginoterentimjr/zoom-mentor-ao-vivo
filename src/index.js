@@ -4,7 +4,7 @@
 
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 
-const VERSAO = "2.0.3";
+const VERSAO = "2.0.4";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -817,6 +817,9 @@ async function api(request, env, ctx, url) {
   if (caminho === "/api/logout" && metodo === "POST") {
     return json({ ok: true }, 200, { "set-cookie": `${COOKIE}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Strict` });
   }
+
+  // Volta do Dropbox: chega de outro site (sem o cookie do painel) e é protegida pelo código de estado.
+  if (caminho === "/api/dante/dropbox/retorno") return apiDante(request, env, ctx, url, url.origin);
 
   if (!(await autenticado(request, env))) return erro("Entre com a senha do painel.", 401);
 
