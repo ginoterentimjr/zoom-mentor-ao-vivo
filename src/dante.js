@@ -6,6 +6,7 @@
 // Rotas: /api/dante/* (painel, com login), /dante/* (páginas), /webhook/dante/ (dados da Recall)
 // e /api/dante-agente/* (a página do avatar, autenticada pelo token da reunião).
 
+import { lerAgenda } from "./agenda.js";
 import { json, erro, agora, horaBrasilia, recall, enviarNoChat, limparTexto, statusDoCodigo, sha256Hex, bytesParaBase64Url } from "./index.js";
 
 export const NOME_DANTE = "Dante (IA)";
@@ -15,7 +16,7 @@ const JANELA_FALAS = 60; // falas recentes enviadas como contexto
 const ESPERA_CONTINUACAO_MS = 2500; // espera a pessoa terminar a pergunta depois de dizer "Dante"
 const VOZ_PADRAO = ""; // definida no painel (ID de voz da ElevenLabs)
 
-export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva TEXT`];
+export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva TEXT`, `ALTER TABLE dante_reunioes ADD COLUMN agenda_chave TEXT`];
 
 const ARQUIVOS_PADRAO = ["/Gino Terentim/DANTE/Dante_Base_de_Conhecimento_v3.md", "/Gino Terentim/DANTE/Dante_Registro_Operacional.md", "/Gino Terentim/DANTE/Dante_Aplicacoes_GitHub.md"].join("\n");
 
@@ -97,11 +98,12 @@ async function lerConfig(env) {
     nome_robo: c.nome_robo || NOME_DANTE,
     apresentacao: c.apresentacao || "",
     base_arquivos: c.base_arquivos ?? ARQUIVOS_PADRAO,
+    agenda_ics: c.agenda_ics || "",
   };
 }
 
 async function gravarConfig(env, dados) {
-  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao", "base_arquivos"];
+  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao", "base_arquivos", "agenda_ics"];
   for (const [k, v] of Object.entries(dados || {})) {
     if (!permitidas.includes(k)) continue;
     await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor")
@@ -698,7 +700,7 @@ export async function apiDante(request, env, ctx, url, origem) {
     const { results: aprendizados } = await env.DB.prepare("SELECT * FROM dante_aprendizados WHERE status != 'recusado' ORDER BY id DESC").all();
     return json({
       ok: true,
-      config: { ...cfg, base_tamanho: cfg.base.length },
+      config: { ...cfg, agenda_ics: undefined, agenda_configurada: !!cfg.agenda_ics, base_tamanho: cfg.base.length },
       apresentacao_padrao: apresentacaoPadrao(cfg),
       reunioes,
       aprendizados,
@@ -751,6 +753,52 @@ export async function apiDante(request, env, ctx, url, origem) {
   if (caminho === "/api/dante/config" && metodo === "PUT") {
     await gravarConfig(env, await request.json().catch(() => ({})));
     return json({ ok: true });
+  }
+
+  if (caminho === "/api/dante/agenda" && metodo === "GET") {
+    const cfg = await lerConfig(env);
+    if (!cfg.agenda_ics) return json({ ok: true, configurada: false, eventos: [] });
+    const r = await fetch(cfg.agenda_ics.replace(/^webcal:/i, "https:"), { headers: { accept: "text/calendar" } });
+    if (!r.ok) return erro(`A agenda não respondeu (${r.status}). Confira o endereço em Base e voz.`, 502);
+    const eventos = lerAgenda(await r.text());
+    const { results: marcadas } = await env.DB.prepare(
+      "SELECT id, status, agenda_chave FROM dante_reunioes WHERE agenda_chave IS NOT NULL AND status NOT IN ('cancelada','erro')"
+    ).all();
+    const porChave = new Map((marcadas || []).map((m) => [m.agenda_chave, m]));
+    return json({
+      ok: true,
+      configurada: true,
+      eventos: eventos.slice(0, 60).map((e) => {
+        const m = porChave.get(`${e.uid}|${e.inicio}`);
+        return { ...e, reuniao_id: m?.id || null, reuniao_status: m?.status || null };
+      }),
+    });
+  }
+
+  if (caminho === "/api/dante/agenda/levar" && metodo === "POST") {
+    const b = await request.json().catch(() => ({}));
+    const link = String(b.link || "").trim();
+    if (!plataformaDoLink(link)) return erro("Este compromisso não tem link do Zoom, do Meet ou do Teams.");
+    const chave = `${b.uid}|${b.inicio}`;
+    const ja = await env.DB.prepare("SELECT id FROM dante_reunioes WHERE agenda_chave = ? AND status NOT IN ('cancelada','erro')").bind(chave).first();
+    if (ja) return json({ ok: true, id: ja.id, ja: true });
+    const inicio = Date.parse(b.inicio);
+    const entrarMs = inicio - 60000; // um minuto antes do horário
+    const entrarEm = entrarMs > Date.now() + 10 * 60000 ? new Date(entrarMs).toISOString() : null;
+    if (!entrarEm && Date.parse(b.fim || b.inicio) < Date.now()) return erro("Este compromisso já terminou.");
+    const dossie = [`Compromisso da agenda: ${b.titulo || ""}`, b.local ? `Local: ${b.local}` : "", b.descricao ? `Descrição do convite:\n${b.descricao}` : ""].filter(Boolean).join("\n\n");
+    const token = await novoToken();
+    const ins = await env.DB.prepare("INSERT INTO dante_reunioes (titulo, link, token, criada_em, dossie, agenda_chave) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(String(b.titulo || "Reunião").slice(0, 200), link, token, agora(), dossie.slice(0, 200000), chave)
+      .run();
+    const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(ins.meta.last_row_id).first();
+    try {
+      await colocarDante(env, origem, reuniao, entrarEm);
+    } catch (e) {
+      await env.DB.prepare("UPDATE dante_reunioes SET status = 'erro', erro = ? WHERE id = ?").bind(String(e.message).slice(0, 500), reuniao.id).run();
+      return erro(`A Recall recusou: ${e.message}`, 502);
+    }
+    return json({ ok: true, id: reuniao.id, agendada: !!entrarEm });
   }
 
   if (caminho === "/api/dante/reunioes" && metodo === "POST") {
