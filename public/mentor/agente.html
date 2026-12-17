@@ -54,17 +54,7 @@ const CURSO = prm.get("c"), TOKEN = prm.get("t");
 let maoLevantada = false;
 let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
 const audio = document.getElementById("voz");
-let analisador = null, dadosAudio = null;
-function prepararAnalise(){
-  if (analisador) return;
-  try {
-    const ac = new (window.AudioContext || window.webkitAudioContext)();
-    const src = ac.createMediaElementSource(audio);
-    analisador = ac.createAnalyser(); analisador.fftSize = 256;
-    src.connect(analisador); analisador.connect(ac.destination);
-    dadosAudio = new Uint8Array(analisador.frequencyBinCount);
-  } catch {}
-}
+function prepararAnalise(){} // o áudio toca direto, como no Dante (sem AudioContext, que pode ficar mudo)
 async function buscarFala(){
   if (!CURSO || !TOKEN || falando) return;
   try {
@@ -77,7 +67,8 @@ async function buscarFala(){
       falando = true;
       prepararAnalise();
       audio.src = `/api/mentor-agente/${CURSO}/audio/${r.fala.id}?t=${encodeURIComponent(TOKEN)}`;
-      try { await audio.play(); } catch { falando = false; }
+      audio.muted = false; audio.volume = 1;
+      try { await audio.play(); } catch (e) { falando = false; console.log("play falhou", e); }
       audio.onended = audio.onerror = () => {
         falando = false;
         fetch(`/api/mentor-agente/${CURSO}/falou/${r.fala.id}?t=${encodeURIComponent(TOKEN)}`, { method: "POST" }).catch(() => {});
@@ -152,7 +143,7 @@ function quadro(agora){
   if (agora > proximaInclinacao){ alvoInclinacao = (Math.random() - .5) * 1.4; proximaInclinacao = agora + 3500 + Math.random() * 5000; }
   inclinacao += (alvoInclinacao - inclinacao) * .02;
 
-  if (falando && analisador){ analisador.getByteFrequencyData(dadosAudio); let soma = 0; for (let i = 2; i < 40; i++) soma += dadosAudio[i]; energia += ((soma / 38 / 255) - energia) * .35; }
+  if (falando && !audio.paused){ const alvoE = .35 + .3 * Math.abs(Math.sin(t * 7.3)) * Math.abs(Math.sin(t * 3.1 + 1)); energia += (alvoE - energia) * .3; }
   else energia *= .9;
 
   // Fundo: a ilustração inteira (texto, anel e logotipo ficam parados)
