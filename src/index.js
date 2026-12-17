@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3 } from "./dante.js";
 
-const VERSAO = "2.7.1";
+const VERSAO = "2.7.2";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -114,6 +114,7 @@ const MIGRACOES = [
   "ALTER TABLE sessoes ADD COLUMN aula_postou_em INTEGER",
   "ALTER TABLE sessoes ADD COLUMN aula_postagens INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE cursos ADD COLUMN token_agente TEXT",
+  "ALTER TABLE sessoes ADD COLUMN professor_participante TEXT",
 ];
 
 // Estados em que o robô está (ou deve estar) na reunião agora.
@@ -497,6 +498,15 @@ Como escrever a resposta (só quando a decisão for "responder"):
 - Não cite o que outro participante escreveu, a não ser que a própria pergunta faça referência a isso.
 - Se a mensagem tiver várias dúvidas, responda à principal.
 
+Postura com o professor (regra que prevalece sobre qualquer outra):
+- Você nunca contraria, corrige nem questiona o professor em público, seja no chat aberto, seja em voz. A autoridade do professor na sala é preservada sempre.
+- Se o professor disser algo que pareça impreciso, ou se você tiver uma ressalva que possa soar como correção, você não comenta em público: isso vai só para o professor, no reservado (campo "privado" das ferramentas de voz e de acompanhamento). No aberto, reforce o que o professor disse ou fique em silêncio.
+- Diante de uma pergunta da turma em que a resposta do caderno parece diferente do que o professor falou, não aponte a diferença: encaminhe ao professor ("professor").
+
+Ética e respeito (regra que prevalece sobre qualquer outra):
+- Nenhum comentário, piada, exemplo ou suposição sobre gênero, raça, cor, etnia, origem, religião, idade, orientação sexual, deficiência, aparência, classe social ou política. Use linguagem neutra e inclusiva ("pessoas", "quem participa") e trate todos com o mesmo respeito.
+- Não faça humor às custas de ninguém, não exponha participantes e não julgue opiniões. Na dúvida sobre se algo pode ofender, não diga.
+
 Registre a sua decisão SEMPRE chamando a ferramenta "decidir", com a decisão, o motivo (uma frase curta para a auditoria) e a resposta (o texto para o chat, ou vazio quando não for responder).`;
 }
 
@@ -712,6 +722,7 @@ async function acompanharAula(env, sessaoId) {
     `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
     `ACOMPANHAMENTO DA AULA. Você ouve a aula pela transcrição automática (pode ter erros de reconhecimento). Ninguém lhe fez uma pergunta: avalie se vale publicar agora, no chat para todos, UMA contribuição curta ligada ao que o professor acabou de falar.\n` +
     `Tipos que valem: "💡 Curiosidade:" (um fato interessante e verdadeiro do caderno ou da teoria), "🎯 Dica de prova:" (como o ponto costuma cair na prova de certificação, com a pegadinha comum), "📘 No Guia:" (o que o guia oficial diz exatamente sobre o ponto), "🔎 Para aprofundar:" (um recurso do caderno). Também vale esclarecer uma dúvida que alguém disse em voz alta e que ficou sem resposta.\n` +
+    `Se o professor disse algo que pareça impreciso, NUNCA publique nem levante a mão sobre isso: use "reservado_professor", com o texto curto e respeitoso, que vai só para ele no privado.\n` +
     `Regras: publique só quando for claramente útil para o momento; na dúvida, "nada". Nunca responda a uma pergunta que o professor fez à turma, nunca antecipe resposta de atividade, caso ou revelação que o professor ainda vai fazer (siga as instruções do caderno sobre o que não revelar), nunca corrija o professor em público, não repita o que o professor acabou de dizer nem o que você já publicou. Até 350 caracteres, comece com o rótulo do tipo, sem travessão, sem o nome do caderno.\n\n` +
     (maosRestantes > 0
       ? `LEVANTAR A MÃO (decisão "levantar_mao"): só para algo BEM importante que mereça ser dito em voz para a turma (uma conexão poderosa, um alerta de prova essencial, um equívoco que a turma está cometendo). Escreva em "texto" o que você vai falar quando o professor lhe der a palavra (20 a 40 segundos, falado, sem listas) e em "tema" o assunto em poucas palavras. Restam ${maosRestantes} nesta aula; o normal é usar no máximo duas por aula, espaçadas.\n\n`
@@ -733,7 +744,7 @@ async function acompanharAula(env, sessaoId) {
         description: "Decide se o robô publica agora uma contribuição no chat da aula.",
         input_schema: {
           type: "object",
-          properties: { decisao: { type: "string", enum: ["nada", "publicar", "levantar_mao"] }, texto: { type: "string" }, tema: { type: "string" }, motivo: { type: "string" } },
+          properties: { decisao: { type: "string", enum: ["nada", "publicar", "levantar_mao", "reservado_professor"] }, texto: { type: "string" }, tema: { type: "string" }, motivo: { type: "string" } },
           required: ["decisao"],
         },
       },
@@ -749,6 +760,11 @@ async function acompanharAula(env, sessaoId) {
   if (!resp.ok) { await registrarEvento(env, curso.id, sessaoId, "erro_acompanhamento", `${resp.status} ${dados?.error?.message || ""}`.slice(0, 300)); return null; }
   const e = (dados.content || []).find((b) => b.type === "tool_use")?.input || {};
   const texto = limparTexto(e.texto || "").slice(0, 600);
+  if (e.decisao === "reservado_professor" && texto) {
+    const ok = await avisarProfessorReservado(env, sessaoId, texto);
+    await registrarEvento(env, curso.id, sessaoId, "mentor_reservado", `${ok ? "" : "(não enviado: professor não identificado) "}${texto}`);
+    return { decisao: "reservado_professor", texto };
+  }
   if (e.decisao === "levantar_mao" && texto && maosRestantes > 0) {
     const tema = limparTexto(e.tema || "").slice(0, 100) || "um ponto importante";
     await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, voz, status, criada_em) VALUES (?, ?, ?, ?, 'mao', ?)").bind(sessaoId, curso.id, tema, texto, agora()).run();
@@ -768,6 +784,14 @@ async function acompanharAula(env, sessaoId) {
 // Mentor por voz: quando o professor diz "mentor", o robô responde em áudio (a página da câmera toca a voz).
 // ---------------------------------------------------------------------------
 
+async function avisarProfessorReservado(env, sessaoId, texto) {
+  const s = await env.DB.prepare("SELECT bot_id, professor_participante FROM sessoes WHERE id = ?").bind(sessaoId).first();
+  if (!s?.bot_id || !texto) return false;
+  if (!s.professor_participante) return false; // sem saber quem é o professor, não arrisca mandar no aberto
+  await enviarNoChat(env, s.bot_id, s.professor_participante, `🔒 Só para você: ${texto}`).catch(() => {});
+  return true;
+}
+
 function chamouMentor(texto) {
   return /\bmentor(a|es)?\b/i.test(String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
 }
@@ -783,7 +807,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
   const intId = ins.meta.last_row_id;
   try {
     // Espera a pessoa terminar a pergunta (a transcrição chega em pedaços).
-    await new Promise((r) => setTimeout(r, 3500));
+    await new Promise((r) => setTimeout(r, 1800));
     const { results: depois } = await env.DB.prepare("SELECT texto FROM aula_falas WHERE sessao_id = ? AND id > ? AND autor IS ? ORDER BY id LIMIT 4").bind(sessaoId, falaId, fala?.autor ?? null).all();
     const pergunta = [fala?.texto, ...(depois || []).map((d) => d.texto)].filter(Boolean).join(" ");
     const { results: falas } = await env.DB.prepare("SELECT * FROM (SELECT * FROM aula_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 900) ORDER BY id").bind(sessaoId).all();
@@ -795,19 +819,19 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
       `CHAMADO EM VOZ para você, de ${fala?.autor || "o professor"}: ${pergunta}\n\n` +
       (mao ? `Você está com a mão levantada para falar sobre ${mao.pergunta}. O que você preparou: ${mao.voz}\nSe o professor está lhe dando a palavra ("você levantou a mão", "pode falar"), diga isso agora, atualizado pelo que foi dito desde então.\n\n` : "") +
       `Você foi chamado pelo nome na aula e vai responder EM VOZ, ao vivo, para a turma inteira. Fale como um colega de turma brilhante e simpático: frases curtas, naturais, sem listas, sem emojis, sem markdown, sem travessão, de 20 a 45 segundos (no máximo 110 palavras). ` +
-      `Responda exatamente ao que foi pedido (o principal insight, uma pergunta de prova, um desafio para a turma), com base no que você ouviu da aula e no caderno. Pode citar o que alguém disse na aula. Não revele resposta de atividade ou caso que o professor ainda não revelou. Se a menção a "mentor" não foi um chamado para você, deixe "voz" vazia. Registre pela ferramenta "falar".`;
+      `Responda exatamente ao que foi pedido (o principal insight, uma pergunta de prova, um desafio para a turma), com base no que você ouviu da aula e no caderno. Em voz, nunca contrarie nem corrija o professor: reforce o que ele ensinou; qualquer ressalva vai em "privado". Pode citar o que alguém disse na aula. Não revele resposta de atividade ou caso que o professor ainda não revelou. Se a menção a "mentor" não foi um chamado para você, deixe "voz" vazia. Registre pela ferramenta "falar".`;
     const resp = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
         model: curso.modelo || env.MODELO || MODELO_PADRAO,
-        max_tokens: 900,
+        max_tokens: 600,
         system: [
           { type: "text", text: instrucoesFixas(curso) },
           { type: "text", text: `CADERNO DO CURSO\n\n${curso.caderno || "(vazio)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
         ],
         messages: [{ role: "user", content: pedido }],
-        tools: [{ name: "falar", description: "O que o mentor fala em voz para a turma.", input_schema: { type: "object", properties: { voz: { type: "string" }, chat: { type: "string", description: "Opcional: um complemento curto escrito no chat." } }, required: ["voz"] } }],
+        tools: [{ name: "falar", description: "O que o mentor fala em voz para a turma.", input_schema: { type: "object", properties: { voz: { type: "string" }, chat: { type: "string", description: "Opcional: um complemento curto escrito no chat." }, privado: { type: "string", description: "Opcional: só para o professor, no reservado (ressalva, correção ou alerta que não pode ser dito em público)." } }, required: ["voz"] } }],
         tool_choice: { type: "tool", name: "falar" },
       }),
     });
@@ -824,6 +848,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
     await registrarEvento(env, curso.id, sessaoId, "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
     const chat = limparTexto(e.chat || "");
     if (chat && sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", chat).catch(() => {});
+    if (e.privado) await avisarProfessorReservado(env, sessaoId, limparTexto(e.privado));
   } catch (err) {
     await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = ? WHERE id = ?").bind(String(err.message || err).slice(0, 300), intId).run();
     await registrarEvento(env, curso.id, sessaoId, "erro_mentor_voz", String(err.message || err).slice(0, 300));
@@ -957,6 +982,9 @@ async function webhookRecall(request, env, ctx) {
     if (!curso) return json({ ok: true });
     if ((d.participant?.name || "").trim() === curso.nome_robo.trim()) return json({ ok: true });
     if (sessao.status !== "ao_vivo" && !["encerrada", "erro"].includes(sessao.status)) await atualizarStatusSessao(env, sessao, "in_call_recording", "fala_recebida");
+    if (!sessao.professor_participante && d.participant?.id != null && (d.participant?.is_host || /\bgino\b/i.test(d.participant?.name || ""))) {
+      await env.DB.prepare("UPDATE sessoes SET professor_participante = ? WHERE id = ?").bind(String(d.participant.id), sessao.id).run();
+    }
     const momento = d.words?.[0]?.start_timestamp?.absolute || agora();
     const chave = await sha256Hex(`${sessao.id}|${d.participant?.id}|${momento}|${texto}`);
     const ins = await env.DB.prepare("INSERT OR IGNORE INTO aula_falas (sessao_id, autor, anfitriao, texto, recebida_em, chave) VALUES (?, ?, ?, ?, ?, ?)")
