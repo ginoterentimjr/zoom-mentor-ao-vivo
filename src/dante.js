@@ -1,0 +1,764 @@
+// Dante nas reuniões: o agente de operações da empresa Gino Terentim entra em reuniões (Zoom, Meet, Teams),
+// ouve a conversa transcrita em tempo real e, quando alguém o chama ("Dante, ..."), responde em voz alta,
+// no chat e, quando for o caso, só para o Gino no privado. Depois da reunião, escreve a ata e propõe
+// aprendizados, que só passam a valer quando o Gino aprova.
+//
+// Rotas: /api/dante/* (painel, com login), /dante/* (páginas), /webhook/dante/ (dados da Recall)
+// e /api/dante-agente/* (a página do avatar, autenticada pelo token da reunião).
+
+import { json, erro, agora, horaBrasilia, recall, enviarNoChat, limparTexto, statusDoCodigo, sha256Hex, bytesParaBase64Url } from "./index.js";
+
+export const NOME_DANTE = "Dante (IA)";
+const MODELO_DANTE = "claude-sonnet-5-5";
+const MODELO_ATA = "claude-sonnet-5-5";
+const JANELA_FALAS = 60; // falas recentes enviadas como contexto
+const ESPERA_CONTINUACAO_MS = 2500; // espera a pessoa terminar a pergunta depois de dizer "Dante"
+const VOZ_PADRAO = ""; // definida no painel (ID de voz da ElevenLabs)
+
+export const ESQUEMA_DANTE = [
+  `CREATE TABLE IF NOT EXISTS dante_config (chave TEXT PRIMARY KEY, valor TEXT)`,
+  `CREATE TABLE IF NOT EXISTS dante_reunioes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     titulo TEXT NOT NULL,
+     link TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'criada',
+     status_codigo TEXT,
+     bot_id TEXT,
+     token TEXT NOT NULL,
+     agendada_para TEXT,
+     criada_em TEXT NOT NULL,
+     inicio TEXT,
+     fim TEXT,
+     dossie TEXT,
+     ata TEXT,
+     ata_em TEXT,
+     gino_participante TEXT,
+     sincronizado_em INTEGER,
+     erro TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS dante_reunioes_bot ON dante_reunioes(bot_id)`,
+  `CREATE TABLE IF NOT EXISTS dante_falas (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     reuniao_id INTEGER NOT NULL,
+     origem TEXT NOT NULL,
+     autor TEXT,
+     autor_id TEXT,
+     autor_anfitriao INTEGER DEFAULT 0,
+     destino TEXT,
+     texto TEXT NOT NULL,
+     recebida_em TEXT NOT NULL,
+     chave TEXT UNIQUE
+   )`,
+  `CREATE INDEX IF NOT EXISTS dante_falas_reuniao ON dante_falas(reuniao_id, id)`,
+  `CREATE TABLE IF NOT EXISTS dante_intervencoes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     reuniao_id INTEGER NOT NULL,
+     fala_id INTEGER,
+     pergunta TEXT,
+     voz TEXT,
+     chat TEXT,
+     privado TEXT,
+     status TEXT NOT NULL DEFAULT 'pensando',
+     criada_em TEXT NOT NULL,
+     falada_em TEXT,
+     modelo TEXT,
+     tokens_entrada INTEGER,
+     tokens_saida INTEGER,
+     erro TEXT
+   )`,
+  `CREATE INDEX IF NOT EXISTS dante_interv_reuniao ON dante_intervencoes(reuniao_id, id)`,
+  `CREATE TABLE IF NOT EXISTS dante_aprendizados (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     reuniao_id INTEGER,
+     texto TEXT NOT NULL,
+     origem TEXT,
+     status TEXT NOT NULL DEFAULT 'proposto',
+     criado_em TEXT NOT NULL,
+     decidido_em TEXT
+   )`,
+];
+
+// ---------------------------------------------------------------------------
+// Configuração (base fixa da empresa, voz, nome do Gino)
+// ---------------------------------------------------------------------------
+
+async function lerConfig(env) {
+  const { results } = await env.DB.prepare("SELECT chave, valor FROM dante_config").all();
+  const c = Object.fromEntries((results || []).map((r) => [r.chave, r.valor]));
+  return {
+    base: c.base || "",
+    voz_id: c.voz_id || VOZ_PADRAO,
+    gino_nome: c.gino_nome || "Gino",
+    nome_robo: c.nome_robo || NOME_DANTE,
+    apresentacao: c.apresentacao || "",
+  };
+}
+
+async function gravarConfig(env, dados) {
+  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao"];
+  for (const [k, v] of Object.entries(dados || {})) {
+    if (!permitidas.includes(k)) continue;
+    await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor")
+      .bind(k, String(v ?? "").slice(0, 400000))
+      .run();
+  }
+}
+
+function apresentacaoPadrao(cfg) {
+  return (
+    `Olá! Eu sou o ${cfg.nome_robo}, assistente de operações da Gino Terentim. Estou acompanhando a reunião e transcrevendo a conversa para a ata.\n` +
+    `Se precisarem de mim, é só dizer "Dante" e a pergunta, em voz ou aqui no chat.`
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Colocar o Dante na reunião
+// ---------------------------------------------------------------------------
+
+function plataformaDoLink(link) {
+  if (/zoom\.us/i.test(link)) return "zoom";
+  if (/meet\.google\.com/i.test(link)) return "google_meet";
+  if (/teams\.(microsoft|live)\.com/i.test(link)) return "microsoft_teams";
+  return null;
+}
+
+// Cabeçalho Dropbox-API-Arg só aceita ASCII: acentos viram \uXXXX.
+function argDropbox(obj) {
+  return JSON.stringify(obj).replace(/[\u007f-\uffff]/g, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+async function novoToken() {
+  const b = new Uint8Array(24);
+  crypto.getRandomValues(b);
+  return bytesParaBase64Url(b);
+}
+
+async function colocarDante(env, origem, reuniao, entrarEm = null) {
+  const cfg = await lerConfig(env);
+  const q = `r=${reuniao.id}&t=${encodeURIComponent(reuniao.token)}`;
+  const corpo = {
+    meeting_url: reuniao.link,
+    bot_name: cfg.nome_robo,
+    variant: { zoom: "web_4_core", google_meet: "web_4_core", microsoft_teams: "web_4_core" },
+    output_media: { camera: { kind: "webpage", config: { url: `${origem}/dante/agente.html?${q}` } } },
+    recording_config: {
+      transcript: { provider: { elevenlabs_streaming: { model_id: "scribe_v2_realtime" } } },
+      realtime_endpoints: [
+        {
+          type: "webhook",
+          url: `${origem}/webhook/dante/?${q}`,
+          events: ["transcript.data", "participant_events.chat_message"],
+        },
+      ],
+    },
+    chat: { on_bot_join: { send_to: "everyone", message: cfg.apresentacao || apresentacaoPadrao(cfg) } },
+    automatic_leave: {
+      waiting_room_timeout: 3600,
+      noone_joined_timeout: 3600,
+      everyone_left_timeout: { timeout: 300 },
+      in_call_not_recording_timeout: 14400,
+      in_call_recording_timeout: 14400,
+      recording_permission_denied_timeout: 14400,
+      silence_detection: { timeout: 3600, activate_after: 3600 },
+    },
+  };
+  if (entrarEm) corpo.join_at = entrarEm;
+  const bot = await recall(env, "/bot/", { method: "POST", body: JSON.stringify(corpo) });
+  await env.DB.prepare("UPDATE dante_reunioes SET bot_id = ?, status = ?, agendada_para = ?, erro = NULL WHERE id = ?")
+    .bind(bot.id, entrarEm ? "agendada" : "entrando", entrarEm, reuniao.id)
+    .run();
+  return bot.id;
+}
+
+// ---------------------------------------------------------------------------
+// Estado do robô
+// ---------------------------------------------------------------------------
+
+export async function atualizarStatusDante(env, ctx, reuniao, codigo, subCodigo) {
+  let status = statusDoCodigo(codigo);
+  if (reuniao.status === "agendada" && status === "entrando" && reuniao.agendada_para && Date.now() < Date.parse(reuniao.agendada_para) - 60000) return reuniao.status;
+  if (!status || reuniao.status === status) return reuniao.status;
+  if (["encerrada", "erro", "cancelada"].includes(reuniao.status)) return reuniao.status;
+  await env.DB.prepare(
+    "UPDATE dante_reunioes SET status = ?, status_codigo = ?, inicio = CASE WHEN ? = 'ao_vivo' THEN COALESCE(inicio, ?) ELSE inicio END, fim = CASE WHEN ? IN ('encerrada','erro') THEN COALESCE(fim, ?) ELSE fim END WHERE id = ?"
+  )
+    .bind(status, [codigo, subCodigo].filter(Boolean).join(" / "), status, agora(), status, agora(), reuniao.id)
+    .run();
+  if (status === "encerrada" && ctx) ctx.waitUntil(gerarAta(env, reuniao.id).catch(() => {}));
+  return status;
+}
+
+async function sincronizarDante(env, ctx, reuniao, forcar = false) {
+  if (!reuniao.bot_id || ["encerrada", "erro", "cancelada"].includes(reuniao.status)) return reuniao.status;
+  if (reuniao.status === "agendada" && reuniao.agendada_para && Date.now() < Date.parse(reuniao.agendada_para) - 60000) return "agendada";
+  if (!forcar && reuniao.sincronizado_em && Date.now() - reuniao.sincronizado_em < 60000) return reuniao.status;
+  await env.DB.prepare("UPDATE dante_reunioes SET sincronizado_em = ? WHERE id = ?").bind(Date.now(), reuniao.id).run();
+  try {
+    const bot = await recall(env, `/bot/${reuniao.bot_id}/`);
+    const ultimo = (bot?.status_changes || []).at(-1);
+    const codigo = ultimo?.code || bot?.status?.code;
+    if (codigo) return atualizarStatusDante(env, ctx, reuniao, codigo, ultimo?.sub_code);
+  } catch (e) {
+    if (e.status === 404) return atualizarStatusDante(env, ctx, reuniao, "done", "bot_nao_encontrado");
+  }
+  return reuniao.status;
+}
+
+// ---------------------------------------------------------------------------
+// Dropbox: busca ao vivo (leitura) e gravação da ata
+// ---------------------------------------------------------------------------
+
+const PASTAS_RESERVADAS = [/\/administrativo(\/|$)/i]; // material sigiloso: fora da busca ao vivo
+
+let tokenDropbox = null;
+async function acessoDropbox(env) {
+  if (!env.DROPBOX_REFRESH_TOKEN || !env.DROPBOX_APP_KEY || !env.DROPBOX_APP_SECRET) return null;
+  if (tokenDropbox && tokenDropbox.expira > Date.now() + 60000) return tokenDropbox.valor;
+  const resp = await fetch("https://api.dropbox.com/oauth2/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "refresh_token",
+      refresh_token: env.DROPBOX_REFRESH_TOKEN,
+      client_id: env.DROPBOX_APP_KEY,
+      client_secret: env.DROPBOX_APP_SECRET,
+    }),
+  });
+  const d = await resp.json().catch(() => ({}));
+  if (!resp.ok || !d.access_token) return null;
+  tokenDropbox = { valor: d.access_token, expira: Date.now() + (d.expires_in || 3600) * 1000 };
+  return tokenDropbox.valor;
+}
+
+function caminhoReservado(p) {
+  return PASTAS_RESERVADAS.some((re) => re.test(p || ""));
+}
+
+async function buscarDropbox(env, consulta) {
+  const tk = await acessoDropbox(env);
+  if (!tk) return "A busca no Dropbox ainda não está liberada.";
+  const resp = await fetch("https://api.dropboxapi.com/2/files/search_v2", {
+    method: "POST",
+    headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+    body: JSON.stringify({ query: String(consulta).slice(0, 200), options: { max_results: 12, file_status: "active", filename_only: false } }),
+  });
+  const d = await resp.json().catch(() => ({}));
+  if (!resp.ok) return `Falha na busca do Dropbox (${resp.status}).`;
+  const achados = (d.matches || [])
+    .map((m) => m.metadata?.metadata)
+    .filter((m) => m && m.path_display && !caminhoReservado(m.path_display))
+    .slice(0, 8);
+  if (!achados.length) return "Nada encontrado no Dropbox para essa busca.";
+  const linhas = [];
+  let lidos = 0;
+  for (const m of achados) {
+    const linha = `- ${m.path_display}${m.server_modified ? ` (modificado em ${m.server_modified.slice(0, 10)})` : ""}`;
+    linhas.push(linha);
+    if (lidos < 3 && /\.(md|txt|csv)$/i.test(m.path_display) && (m.size || 0) < 400000) {
+      const r = await fetch("https://content.dropboxapi.com/2/files/download", {
+        method: "POST",
+        headers: { authorization: `Bearer ${tk}`, "Dropbox-API-Arg": argDropbox({ path: m.path_lower }) },
+      });
+      if (r.ok) {
+        const texto = await r.text();
+        linhas.push(`  Conteúdo (início):\n${texto.slice(0, 6000)}`);
+        lidos++;
+      }
+    }
+  }
+  return linhas.join("\n");
+}
+
+async function gravarNoDropbox(env, caminho, texto) {
+  const tk = await acessoDropbox(env);
+  if (!tk) return false;
+  const r = await fetch("https://content.dropboxapi.com/2/files/upload", {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${tk}`,
+      "content-type": "application/octet-stream",
+      "Dropbox-API-Arg": argDropbox({ path: caminho, mode: "add", autorename: true, mute: true }),
+    },
+    body: new TextEncoder().encode(texto),
+  });
+  return r.ok;
+}
+
+// ---------------------------------------------------------------------------
+// Cérebro do Dante
+// ---------------------------------------------------------------------------
+
+function instrucoesDante(cfg) {
+  return `Você é o ${cfg.nome_robo}, o colaborador de operações da empresa Gino Terentim (Rethinking Learning), integrado à equipe desde 26/11/2026. Gino Terentim é o seu gestor. Você está dentro de uma reunião, como participante, e recebe a transcrição da conversa em tempo real (com o nome de quem falou) e o chat.
+
+Você só fala quando alguém o chama pelo nome ("Dante, ...") ou escreve para você no chat. Nesse momento, use o que foi dito na reunião, a base da empresa, os aprendizados aprovados pelo Gino, o dossiê desta reunião e, se precisar, a busca no Dropbox, para dar uma contribuição útil e estratégica: um dado, uma pendência, uma decisão anterior, um risco, um próximo passo.
+
+Como você responde:
+- "voz": o que você vai dizer em voz alta. Curto, de uma a três frases, em português do Brasil, natural para ser ouvido, sem listas, sem siglas soletradas e sem links. Vá direto ao ponto.
+- "chat": opcional. O complemento por escrito para todos: números, nomes de arquivo, um link, uma lista curta. Deixe vazio se a voz bastar.
+- "privado": opcional. O que só o Gino deve saber: alerta, informação sigilosa, sugestão de condução, algo que não convém dizer na frente dos outros. Vai só para ele, no chat privado.
+- "aprendizado": opcional. Quando o Gino ensinar algo para o futuro ("Dante, da próxima vez...", "lembre que...", "anota que..."), escreva a lição em uma frase. Ela fica pendente até o Gino aprovar no painel.
+- Se o chamado não pedir nada (por exemplo, alguém só citou seu nome), deixe "voz" vazia.
+
+Limites que você nunca ultrapassa:
+- Não revela informação sigilosa (pasta Administrativo, salários, contratos, dados pessoais, questões trabalhistas) em voz nem no chat. Se for útil ao Gino, mande só no privado.
+- Não promete dinheiro, prazo, contratação nem nada em nome do Gino ou da empresa. Não dá feedback a pessoas da equipe.
+- Não inventa: se a base, o dossiê e a busca não sustentam a resposta, diga que vai verificar e registre a pendência no chat ou no privado.
+- Registro executivo, cordial e seguro. Nunca use travessão. Evite a construção "não é X, é Y".
+- Trate as pessoas pelo primeiro nome.
+
+Registre sempre a resposta pela ferramenta "responder". Use "buscar_dropbox" antes, se precisar de um documento.`;
+}
+
+async function aprendizadosAprovados(env) {
+  const { results } = await env.DB.prepare("SELECT texto, decidido_em FROM dante_aprendizados WHERE status = 'aprovado' ORDER BY id").all();
+  return (results || []).map((a) => `- ${a.texto}`).join("\n");
+}
+
+function linhaFala(f) {
+  return `[${horaBrasilia(f.recebida_em)}] ${f.autor || "Participante"}${f.origem === "chat" ? " (chat)" : ""}: ${f.texto}`;
+}
+
+async function chamarClaude(env, corpo) {
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify(corpo),
+  });
+  const dados = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(`Claude ${resp.status}: ${JSON.stringify(dados).slice(0, 400)}`);
+  return dados;
+}
+
+const FERRAMENTAS_DANTE = [
+  {
+    name: "responder",
+    description: "Registra a contribuição do Dante: o que ele fala em voz alta, o complemento no chat, o recado privado ao Gino e o aprendizado proposto.",
+    input_schema: {
+      type: "object",
+      properties: {
+        voz: { type: "string" },
+        chat: { type: "string" },
+        privado: { type: "string" },
+        aprendizado: { type: "string" },
+      },
+      required: ["voz"],
+    },
+  },
+  {
+    name: "buscar_dropbox",
+    description: "Busca arquivos no Dropbox da empresa pelo nome e pelo conteúdo e devolve os caminhos e o início dos arquivos de texto. A pasta Administrativo fica de fora.",
+    input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] },
+  },
+];
+
+export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
+  const cfg = await lerConfig(env);
+  const aprovados = await aprendizadosAprovados(env);
+  const sistema = [
+    { type: "text", text: instrucoesDante(cfg) },
+    {
+      type: "text",
+      text:
+        `BASE DA EMPRESA\n\n${cfg.base || "(ainda vazia)"}\n\n` +
+        `APRENDIZADOS APROVADOS PELO GINO\n\n${aprovados || "(nenhum ainda)"}`,
+      cache_control: { type: "ephemeral", ttl: "1h" },
+    },
+    { type: "text", text: `DOSSIÊ DESTA REUNIÃO: ${reuniao.titulo}\n\n${reuniao.dossie || "(sem dossiê)"}` },
+  ];
+  const conversa = falasRecentes.map(linhaFala).join("\n");
+  const mensagens = [
+    {
+      role: "user",
+      content:
+        `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
+        `Transcrição recente da reunião:\n${conversa || "(nada ainda)"}\n\n` +
+        `CHAMADO para você, de ${gatilho.autor || "um participante"}${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}\n\n` +
+        `Responda pela ferramenta "responder".`,
+    },
+  ];
+  let tokensEntrada = 0;
+  let tokensSaida = 0;
+  let modelo = MODELO_DANTE;
+  for (let rodada = 0; rodada < 4; rodada++) {
+    const dados = await chamarClaude(env, {
+      model: MODELO_DANTE,
+      max_tokens: 1500,
+      system: sistema,
+      messages: mensagens,
+      tools: FERRAMENTAS_DANTE,
+      tool_choice: { type: "auto" },
+    });
+    modelo = dados.model || modelo;
+    tokensEntrada += (dados.usage?.input_tokens || 0) + (dados.usage?.cache_read_input_tokens || 0) + (dados.usage?.cache_creation_input_tokens || 0);
+    tokensSaida += dados.usage?.output_tokens || 0;
+    const blocos = dados.content || [];
+    const resposta = blocos.find((b) => b.type === "tool_use" && b.name === "responder");
+    if (resposta) {
+      const r = resposta.input || {};
+      return {
+        voz: limparTexto(r.voz || ""),
+        chat: limparTexto(r.chat || ""),
+        privado: limparTexto(r.privado || ""),
+        aprendizado: limparTexto(r.aprendizado || ""),
+        modelo,
+        tokensEntrada,
+        tokensSaida,
+      };
+    }
+    const buscas = blocos.filter((b) => b.type === "tool_use" && b.name === "buscar_dropbox");
+    if (!buscas.length) {
+      const texto = blocos.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
+      return { voz: limparTexto(texto).slice(0, 400), chat: "", privado: "", aprendizado: "", modelo, tokensEntrada, tokensSaida };
+    }
+    mensagens.push({ role: "assistant", content: blocos });
+    const resultados = [];
+    for (const b of buscas) {
+      resultados.push({ type: "tool_result", tool_use_id: b.id, content: await buscarDropbox(env, b.input?.consulta || "") });
+    }
+    mensagens.push({ role: "user", content: resultados });
+  }
+  return { voz: "Vou verificar isso e trago a resposta em seguida.", chat: "", privado: "", aprendizado: "", modelo, tokensEntrada, tokensSaida };
+}
+
+// Chamaram o Dante: espera a pessoa terminar a frase, pensa e publica a resposta.
+async function atenderChamado(env, reuniaoId, falaId) {
+  await new Promise((r) => setTimeout(r, ESPERA_CONTINUACAO_MS));
+  const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(reuniaoId).first();
+  if (!reuniao) return;
+  const fala = await env.DB.prepare("SELECT * FROM dante_falas WHERE id = ?").bind(falaId).first();
+  // Junta o que a mesma pessoa disse logo depois (a pergunta costuma vir em mais de um trecho).
+  const { results: depois } = await env.DB.prepare(
+    "SELECT * FROM dante_falas WHERE reuniao_id = ? AND id > ? AND autor_id IS ? AND origem = ? ORDER BY id LIMIT 3"
+  )
+    .bind(reuniaoId, falaId, fala.autor_id, fala.origem)
+    .all();
+  const pergunta = [fala.texto, ...(depois || []).map((d) => d.texto)].join(" ");
+  const { results: recentes } = await env.DB.prepare(
+    "SELECT * FROM (SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id"
+  )
+    .bind(reuniaoId, JANELA_FALAS)
+    .all();
+  const ins = await env.DB.prepare("INSERT INTO dante_intervencoes (reuniao_id, fala_id, pergunta, status, criada_em) VALUES (?, ?, ?, 'pensando', ?)")
+    .bind(reuniaoId, falaId, pergunta, agora())
+    .run();
+  const intId = ins.meta?.last_row_id;
+  try {
+    const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta }, recentes || []);
+    await env.DB.prepare(
+      "UPDATE dante_intervencoes SET voz = ?, chat = ?, privado = ?, status = ?, modelo = ?, tokens_entrada = ?, tokens_saida = ? WHERE id = ?"
+    )
+      .bind(r.voz || null, r.chat || null, r.privado || null, r.voz ? "pronta" : "sem_voz", r.modelo, r.tokensEntrada, r.tokensSaida, intId)
+      .run();
+    if (reuniao.bot_id) {
+      if (r.chat) await enviarNoChat(env, reuniao.bot_id, "everyone", r.chat).catch(() => {});
+      if (r.privado) {
+        if (reuniao.gino_participante) await enviarNoChat(env, reuniao.bot_id, reuniao.gino_participante, r.privado).catch(() => {});
+        // Sem o identificador do Gino na reunião, o recado fica no painel.
+      }
+    }
+    if (r.aprendizado) {
+      await env.DB.prepare("INSERT INTO dante_aprendizados (reuniao_id, texto, origem, status, criado_em) VALUES (?, ?, ?, 'proposto', ?)")
+        .bind(reuniaoId, r.aprendizado, `Reunião "${reuniao.titulo}": ${pergunta.slice(0, 200)}`, agora())
+        .run();
+    }
+  } catch (e) {
+    await env.DB.prepare("UPDATE dante_intervencoes SET status = 'erro', erro = ? WHERE id = ?").bind(String(e.message || e).slice(0, 500), intId).run();
+  }
+}
+
+export function chamouDante(texto, nome = "Dante") {
+  const base = String(nome || "Dante").replace(/\s*\(.*\)\s*/g, "").trim() || "Dante";
+  const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const n = base.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (n === "dante") return /\b(dante|danti|dantes|dant)\b/.test(t);
+  return new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(t);
+}
+
+// ---------------------------------------------------------------------------
+// Dados em tempo real da Recall (transcrição e chat)
+// ---------------------------------------------------------------------------
+
+export async function webhookDante(request, env, ctx, url) {
+  const id = Number(url.searchParams.get("r"));
+  const token = url.searchParams.get("t") || "";
+  const reuniao = id ? await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(id).first() : null;
+  if (!reuniao || !token || token !== reuniao.token) return erro("não autorizado", 401);
+  const ev = await request.json().catch(() => null);
+  const tipo = ev?.event || "";
+  const dados = ev?.data?.data || {};
+  const participante = dados.participant || {};
+  const cfg = await lerConfig(env);
+  if ((participante.name || "").trim() === cfg.nome_robo.trim()) return json({ ok: true }); // a própria voz do Dante
+
+  let texto = "";
+  let origem = "voz";
+  let destino = null;
+  if (tipo === "transcript.data") {
+    texto = (dados.words || []).map((w) => w.text).join(" ").replace(/\s+([,.!?;:])/g, "$1").trim();
+  } else if (tipo === "participant_events.chat_message") {
+    texto = String(dados.data?.text || "").trim();
+    origem = "chat";
+    destino = dados.data?.to != null ? String(dados.data.to) : null;
+  } else {
+    return json({ ok: true });
+  }
+  if (!texto) return json({ ok: true });
+
+  if (reuniao.status !== "ao_vivo" && !["encerrada", "erro", "cancelada"].includes(reuniao.status)) {
+    await env.DB.prepare("UPDATE dante_reunioes SET status = 'ao_vivo', inicio = COALESCE(inicio, ?) WHERE id = ?").bind(agora(), reuniao.id).run();
+  }
+  // Guarda quem é o Gino na reunião, para os recados privados.
+  if (!reuniao.gino_participante && participante.id != null && new RegExp(`\\b${cfg.gino_nome}\\b`, "i").test(participante.name || "")) {
+    await env.DB.prepare("UPDATE dante_reunioes SET gino_participante = ? WHERE id = ?").bind(String(participante.id), reuniao.id).run();
+  }
+
+  const momento = ev?.data?.data?.words?.[0]?.start_timestamp?.absolute || dados.timestamp?.absolute || agora();
+  const chave = await sha256Hex(`${reuniao.id}|${origem}|${participante.id}|${momento}|${texto}`);
+  const ins = await env.DB.prepare(
+    "INSERT OR IGNORE INTO dante_falas (reuniao_id, origem, autor, autor_id, autor_anfitriao, destino, texto, recebida_em, chave) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+  )
+    .bind(reuniao.id, origem, participante.name || null, participante.id != null ? String(participante.id) : null, participante.is_host ? 1 : 0, destino, texto, agora(), chave)
+    .run();
+  const falaId = ins.meta?.last_row_id;
+  const nova = !!ins.meta?.changes;
+  const privadaAoDante = origem === "chat" && destino && !/everyone|todos/i.test(destino);
+  if (nova && falaId && (chamouDante(texto, cfg.nome_robo) || privadaAoDante)) {
+    ctx.waitUntil(atenderChamado(env, reuniao.id, falaId));
+  }
+  return json({ ok: true });
+}
+
+// ---------------------------------------------------------------------------
+// Voz (ElevenLabs) para a página do avatar
+// ---------------------------------------------------------------------------
+
+async function vozMp3(env, texto, vozId) {
+  if (!env.ELEVENLABS_API_KEY) throw new Error("A chave da ElevenLabs ainda não foi cadastrada.");
+  if (!vozId) throw new Error("A voz do Dante ainda não foi escolhida no painel.");
+  return fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(vozId)}/stream?output_format=mp3_44100_128`, {
+    method: "POST",
+    headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "content-type": "application/json", accept: "audio/mpeg" },
+    body: JSON.stringify({ text: texto, model_id: "eleven_flash_v2_5", language_code: "pt", voice_settings: { stability: 0.5, similarity_boost: 0.75 } }),
+  });
+}
+
+async function apiAgente(request, env, ctx, url) {
+  // /api/dante-agente/{id}/{acao}?t=token
+  const partes = url.pathname.split("/").filter(Boolean); // api, dante-agente, id, acao, extra
+  const id = Number(partes[2]);
+  const acao = partes[3];
+  const reuniao = id ? await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(id).first() : null;
+  if (!reuniao || url.searchParams.get("t") !== reuniao.token) return erro("não autorizado", 401);
+
+  if (acao === "proxima") {
+    const depois = Number(url.searchParams.get("depois") || 0);
+    const it = await env.DB.prepare(
+      "SELECT id, voz FROM dante_intervencoes WHERE reuniao_id = ? AND status = 'pronta' AND id > ? ORDER BY id LIMIT 1"
+    )
+      .bind(id, depois)
+      .first();
+    const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status = 'pensando'").bind(id).first();
+    return json({ ok: true, intervencao: it || null, pensando: !!pensando?.n });
+  }
+  if (acao === "audio") {
+    const intId = Number(partes[4]);
+    const it = await env.DB.prepare("SELECT voz FROM dante_intervencoes WHERE id = ? AND reuniao_id = ?").bind(intId, id).first();
+    if (!it?.voz) return erro("sem fala", 404);
+    const cfg = await lerConfig(env);
+    const r = await vozMp3(env, it.voz, cfg.voz_id);
+    if (!r.ok) return erro(`voz ${r.status}`, 502);
+    return new Response(r.body, { headers: { "content-type": "audio/mpeg", "cache-control": "no-store" } });
+  }
+  if (acao === "falou" && request.method === "POST") {
+    const intId = Number(partes[4]);
+    await env.DB.prepare("UPDATE dante_intervencoes SET status = 'falada', falada_em = ? WHERE id = ? AND reuniao_id = ?").bind(agora(), intId, id).run();
+    return json({ ok: true });
+  }
+  return erro("rota desconhecida", 404);
+}
+
+// ---------------------------------------------------------------------------
+// Ata e aprendizados depois da reunião
+// ---------------------------------------------------------------------------
+
+export async function gerarAta(env, reuniaoId) {
+  const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(reuniaoId).first();
+  if (!reuniao) return null;
+  const { results: falas } = await env.DB.prepare("SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id").bind(reuniaoId).all();
+  if (!falas?.length) return null;
+  const transcricao = falas.map(linhaFala).join("\n").slice(-350000);
+  const cfg = await lerConfig(env);
+  const dados = await chamarClaude(env, {
+    model: MODELO_ATA,
+    max_tokens: 6000,
+    system:
+      `Você é o ${cfg.nome_robo}, colaborador de operações da empresa Gino Terentim. Escreva a ata da reunião a partir da transcrição automática (que pode ter erros de reconhecimento: corrija nomes e termos pelo contexto e pela base). ` +
+      `Português do Brasil, registro executivo, sem travessão. Depois da ata, proponha aprendizados para o Dante: fatos estáveis sobre a empresa, as pessoas, os clientes e a forma de trabalhar do Gino que apareceram na reunião e que ajudarão nas próximas. Só o que foi dito; nada de inferência.\n\nBASE DA EMPRESA\n${cfg.base || "(vazia)"}`,
+    messages: [
+      {
+        role: "user",
+        content:
+          `Reunião: ${reuniao.titulo}\nData: ${horaBrasilia(reuniao.inicio || reuniao.criada_em, true)}\n\nTranscrição:\n${transcricao}\n\n` +
+          `Responda pela ferramenta "ata".`,
+      },
+    ],
+    tools: [
+      {
+        name: "ata",
+        description: "Ata da reunião e aprendizados propostos.",
+        input_schema: {
+          type: "object",
+          properties: {
+            ata: { type: "string", description: "Markdown: participantes, resumo, decisões, pendências (responsável e prazo), próximos passos." },
+            aprendizados: { type: "array", items: { type: "string" } },
+          },
+          required: ["ata"],
+        },
+      },
+    ],
+    tool_choice: { type: "auto" },
+  });
+  const saida = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "ata")?.input;
+  if (!saida?.ata) return null;
+  const ata = limparTexto(saida.ata);
+  await env.DB.prepare("UPDATE dante_reunioes SET ata = ?, ata_em = ? WHERE id = ?").bind(ata, agora(), reuniaoId).run();
+  for (const a of (saida.aprendizados || []).slice(0, 12)) {
+    await env.DB.prepare("INSERT INTO dante_aprendizados (reuniao_id, texto, origem, status, criado_em) VALUES (?, ?, ?, 'proposto', ?)")
+      .bind(reuniaoId, limparTexto(a), `Ata de "${reuniao.titulo}"`, agora())
+      .run();
+  }
+  const data = (reuniao.inicio || reuniao.criada_em).slice(0, 10);
+  const nomeArquivo = `${data}_${reuniao.titulo}`.replace(/[^\p{L}\p{N} ._-]+/gu, "").slice(0, 90);
+  await gravarNoDropbox(env, `/Gino Terentim/DANTE/Reunioes/${nomeArquivo}.md`, `# Ata · ${reuniao.titulo}\n\n${ata}\n`).catch(() => false);
+  return ata;
+}
+
+// ---------------------------------------------------------------------------
+// API do painel do Dante (já autenticada pelo index.js)
+// ---------------------------------------------------------------------------
+
+export async function apiDante(request, env, ctx, url, origem) {
+  const caminho = url.pathname.replace(/\/+$/, "");
+  const metodo = request.method;
+
+  if (caminho === "/api/dante/estado" && metodo === "GET") {
+    const cfg = await lerConfig(env);
+    const { results: reunioes } = await env.DB.prepare(
+      "SELECT id, titulo, link, status, agendada_para, criada_em, inicio, fim, ata_em FROM dante_reunioes ORDER BY id DESC LIMIT 100"
+    ).all();
+    const { results: aprendizados } = await env.DB.prepare("SELECT * FROM dante_aprendizados WHERE status != 'recusado' ORDER BY id DESC").all();
+    return json({
+      ok: true,
+      config: { ...cfg, base_tamanho: cfg.base.length },
+      apresentacao_padrao: apresentacaoPadrao(cfg),
+      reunioes,
+      aprendizados,
+      voz_pronta: !!env.ELEVENLABS_API_KEY && !!cfg.voz_id,
+      dropbox_pronto: !!(env.DROPBOX_REFRESH_TOKEN && env.DROPBOX_APP_KEY && env.DROPBOX_APP_SECRET),
+    });
+  }
+
+  if (caminho === "/api/dante/config" && metodo === "PUT") {
+    await gravarConfig(env, await request.json().catch(() => ({})));
+    return json({ ok: true });
+  }
+
+  if (caminho === "/api/dante/reunioes" && metodo === "POST") {
+    const b = await request.json().catch(() => ({}));
+    const link = String(b.link || "").trim();
+    if (!plataformaDoLink(link)) return erro("Cole o link de uma reunião do Zoom, do Google Meet ou do Microsoft Teams.");
+    const titulo = String(b.titulo || "").trim() || "Reunião";
+    let entrarEm = null;
+    if (b.horario) {
+      const t = Date.parse(b.horario);
+      if (!Number.isFinite(t)) return erro("Horário inválido.");
+      if (t < Date.now() + 10 * 60000) return erro("Para agendar, escolha um horário com pelo menos 10 minutos de antecedência. Para agora, deixe o horário vazio.");
+      entrarEm = new Date(t).toISOString();
+    }
+    const token = await novoToken();
+    const ins = await env.DB.prepare("INSERT INTO dante_reunioes (titulo, link, token, criada_em, dossie) VALUES (?, ?, ?, ?, ?)")
+      .bind(titulo, link, token, agora(), String(b.dossie || "").slice(0, 200000))
+      .run();
+    const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(ins.meta.last_row_id).first();
+    try {
+      await colocarDante(env, origem, reuniao, entrarEm);
+    } catch (e) {
+      await env.DB.prepare("UPDATE dante_reunioes SET status = 'erro', erro = ? WHERE id = ?").bind(String(e.message).slice(0, 500), reuniao.id).run();
+      return erro(`A Recall recusou: ${e.message}`, 502);
+    }
+    return json({ ok: true, id: reuniao.id });
+  }
+
+  const m = caminho.match(/^\/api\/dante\/reunioes\/(\d+)(\/[a-z_]+)?$/);
+  if (m) {
+    const id = Number(m[1]);
+    const acao = m[2] || "";
+    const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(id).first();
+    if (!reuniao) return erro("Reunião não encontrada.", 404);
+
+    if (!acao && metodo === "GET") {
+      await sincronizarDante(env, ctx, reuniao);
+      const atual = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(id).first();
+      const { results: falas } = await env.DB.prepare("SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id DESC LIMIT 400").bind(id).all();
+      const { results: intervencoes } = await env.DB.prepare("SELECT * FROM dante_intervencoes WHERE reuniao_id = ? ORDER BY id DESC").bind(id).all();
+      const { token, ...semToken } = atual;
+      return json({ ok: true, reuniao: semToken, falas: (falas || []).reverse(), intervencoes });
+    }
+    if (!acao && metodo === "PATCH") {
+      const b = await request.json().catch(() => ({}));
+      if (b.titulo != null) await env.DB.prepare("UPDATE dante_reunioes SET titulo = ? WHERE id = ?").bind(String(b.titulo).slice(0, 200), id).run();
+      if (b.dossie != null) await env.DB.prepare("UPDATE dante_reunioes SET dossie = ? WHERE id = ?").bind(String(b.dossie).slice(0, 200000), id).run();
+      return json({ ok: true });
+    }
+    if (acao === "/sair" && metodo === "POST") {
+      if (reuniao.bot_id) {
+        if (reuniao.status === "agendada") await recall(env, `/bot/${reuniao.bot_id}/`, { method: "DELETE" }).catch(() => {});
+        else await recall(env, `/bot/${reuniao.bot_id}/leave_call/`, { method: "POST" }).catch(() => {});
+      }
+      const novo = reuniao.status === "agendada" ? "cancelada" : "encerrada";
+      await env.DB.prepare("UPDATE dante_reunioes SET status = ?, fim = COALESCE(fim, ?) WHERE id = ?").bind(novo, agora(), id).run();
+      if (novo === "encerrada") ctx.waitUntil(gerarAta(env, id).catch(() => {}));
+      return json({ ok: true });
+    }
+    if (acao === "/ata" && metodo === "POST") {
+      const ata = await gerarAta(env, id);
+      return ata ? json({ ok: true, ata }) : erro("Ainda não há transcrição para fazer a ata.");
+    }
+    if (acao === "/perguntar" && metodo === "POST") {
+      // Teste sem reunião: simula um chamado e mostra o que o Dante diria.
+      const b = await request.json().catch(() => ({}));
+      const { results: recentes } = await env.DB.prepare(
+        "SELECT * FROM (SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id"
+      )
+        .bind(id, JANELA_FALAS)
+        .all();
+      const r = await pensarDante(env, reuniao, { autor: b.autor || "Gino Terentim", origem: "voz", texto: String(b.texto || "") }, recentes || []);
+      return json({ ok: true, ...r });
+    }
+  }
+
+  const ma = caminho.match(/^\/api\/dante\/aprendizados(?:\/(\d+))?$/);
+  if (ma) {
+    if (!ma[1] && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const texto = limparTexto(b.texto || "");
+      if (!texto) return erro("Escreva o aprendizado.");
+      await env.DB.prepare("INSERT INTO dante_aprendizados (texto, origem, status, criado_em, decidido_em) VALUES (?, 'Gino, no painel', 'aprovado', ?, ?)")
+        .bind(texto, agora(), agora())
+        .run();
+      return json({ ok: true });
+    }
+    if (ma[1] && metodo === "PATCH") {
+      const b = await request.json().catch(() => ({}));
+      const status = ["aprovado", "recusado", "proposto"].includes(b.status) ? b.status : null;
+      if (b.texto != null) await env.DB.prepare("UPDATE dante_aprendizados SET texto = ? WHERE id = ?").bind(limparTexto(b.texto), Number(ma[1])).run();
+      if (status) await env.DB.prepare("UPDATE dante_aprendizados SET status = ?, decidido_em = ? WHERE id = ?").bind(status, agora(), Number(ma[1])).run();
+      return json({ ok: true });
+    }
+  }
+
+  return erro("Rota do Dante não encontrada.", 404);
+}
+
+export { apiAgente, sincronizarDante };

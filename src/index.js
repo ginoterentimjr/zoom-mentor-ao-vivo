@@ -2,7 +2,9 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.9.1";
+import { ESQUEMA_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
+
+const VERSAO = "2.0.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -96,7 +98,7 @@ function horaBrasilia(iso, comData = false) {
 let esquemaPronto = false;
 async function garantirEsquema(env) {
   if (esquemaPronto) return;
-  await env.DB.batch(ESQUEMA.map((sql) => env.DB.prepare(sql)));
+  await env.DB.batch([...ESQUEMA, ...ESQUEMA_DANTE].map((sql) => env.DB.prepare(sql)));
   // Colunas acrescentadas depois da primeira versão.
   for (const sql of MIGRACOES) {
     try {
@@ -691,7 +693,12 @@ async function webhookRecall(request, env, ctx) {
 
   if (!botId) return json({ ok: true });
   const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE bot_id = ? ORDER BY id DESC LIMIT 1").bind(botId).first();
-  if (!sessao) return json({ ok: true, ignorado: "bot desconhecido" });
+  if (!sessao) {
+    // Pode ser o Dante: os avisos de estado da Recall chegam todos por aqui.
+    const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE bot_id = ? ORDER BY id DESC LIMIT 1").bind(botId).first();
+    if (reuniao && tipo.startsWith("bot.")) await atualizarStatusDante(env, ctx, reuniao, ev?.data?.data?.code || tipo, ev?.data?.data?.sub_code);
+    return json({ ok: true, ignorado: reuniao ? "dante" : "bot desconhecido" });
+  }
 
   // Mudanças de estado do robô (webhook de status configurado no painel da Recall).
   if (tipo.startsWith("bot.")) {
@@ -812,6 +819,8 @@ async function api(request, env, ctx, url) {
   }
 
   if (!(await autenticado(request, env))) return erro("Entre com a senha do painel.", 401);
+
+  if (caminho.startsWith("/api/dante/")) return apiDante(request, env, ctx, url, url.origin);
 
   if (caminho === "/api/estado" && metodo === "GET") {
     return json({
@@ -1140,9 +1149,24 @@ async function api(request, env, ctx, url) {
 // ---------------------------------------------------------------------------
 
 export default {
+  // A cada 5 minutos: confere com a Recall as reuniões do Dante que estão abertas (e gera a ata das que terminaram).
+  async scheduled(evento, env, ctx) {
+    await garantirEsquema(env);
+    const { results } = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE status IN ('entrando','sala_de_espera','ao_vivo','agendada') AND bot_id IS NOT NULL").all();
+    for (const r of results || []) await sincronizarDante(env, ctx, r, true).catch(() => {});
+  },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     try {
+      if (url.pathname.startsWith("/webhook/dante")) {
+        if (request.method !== "POST") return json({ ok: true, servico: "dante", versao: VERSAO });
+        await garantirEsquema(env);
+        return await webhookDante(request, env, ctx, url);
+      }
+      if (url.pathname.startsWith("/api/dante-agente/")) {
+        await garantirEsquema(env);
+        return await apiAgente(request, env, ctx, url);
+      }
       if (url.pathname.startsWith("/webhook/recall")) {
         if (request.method !== "POST") return json({ ok: true, servico: "zoom-mentor-ao-vivo", versao: VERSAO });
         await garantirEsquema(env);
@@ -1161,5 +1185,7 @@ export default {
   },
 };
 
+export { json, erro, agora, horaBrasilia, recall, enviarNoChat, limparTexto, statusDoCodigo, sha256Hex, bytesParaBase64Url };
+
 // Exportado para os testes locais.
-export const _teste = { pareceDuvida, precisaDoModeloPrincipal, mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
+export const _teste = { chamouDante, pareceDuvida, precisaDoModeloPrincipal, mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };

@@ -43,6 +43,13 @@ globalThis.fetch = async (url, op = {}) => {
     const txt = JSON.parse(op.body).messages[0].content;
     return new Response(JSON.stringify({ model: "claude-haiku-5-5", content: [{ type: "text", text: /de SP|parab/i.test(txt) ? "SOCIAL" : "ANALISAR" }], usage: { input_tokens: 80, output_tokens: 2 } }), { status: 200 });
   }
+  if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "responder")) {
+    globalThis.chamadasDante = (globalThis.chamadasDante || 0) + 1;
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "d1", name: "responder", input: { voz: "A proposta do BV sai na sexta — com o cronograma revisado.", chat: "Arquivo: Proposta_BV_v3.pdf", privado: "Atenção: o cliente pediu desconto ontem.", aprendizado: "A Thais cuida da agenda comercial." } }], usage: { input_tokens: 50, output_tokens: 20, cache_read_input_tokens: 500 } }), { status: 200 });
+  }
+  if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "ata"))
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "a1", name: "ata", input: { ata: "## Resumo\nReunião interna.", aprendizados: ["O Victor cuida da Pionira."] } }], usage: { input_tokens: 50, output_tokens: 20 } }), { status: 200 });
+  if (String(url).includes("api.elevenlabs.io")) return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "audio/mpeg" } });
   if (String(url).includes("api.anthropic.com"))
     return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "t1", name: "decidir", input: proximaDecisao }], usage: { input_tokens: 100, output_tokens: 40, cache_read_input_tokens: 900 } }), { status: 200 });
   return new Response("não simulado", { status: 500 });
@@ -267,4 +274,69 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   for (const x of ["facilitar", "cultura de experimentação", "Irão chegar todos juntos", "eu tenho", "Primeira vez", "segurança pra errar"]) ok(!pareceDuvida(x), "não é dúvida: " + x);
   for (const x of ["Como diagnosticar um problemas", "Vamos ter acesso ao conteúdo gravado", "origem do problema?", "Qual a diferença entre PDCA e DCAP"]) ok(pareceDuvida(x), "parece dúvida: " + x);
   console.log("Filtro de dúvidas ok.");
+}
+
+// ---- Dante nas reuniões ----
+{
+  const ok = (c, m) => { if (!c) { console.error("FALHOU:", m); process.exit(1); } };
+  let x = await req("/api/dante/reunioes", { method: "POST", corpo: { titulo: "Interna", link: "https://example.com/x" } });
+  ok(x.status === 400, "link inválido recusado");
+  x = await req("/api/dante/reunioes", { method: "POST", corpo: { titulo: "Interna", link: "https://meet.google.com/abc-defg-hij", dossie: "Pauta: BV" } });
+  ok(x.j.ok && x.j.id, "reunião criada");
+  const rid = x.j.id;
+  const criar = chamadas.filter((c) => c.url.endsWith("/bot/")).at(-1).corpo;
+  ok(criar.output_media.camera.config.url.includes("/dante/agente.html?r="), "câmera é a página do avatar");
+  ok(criar.recording_config.transcript.provider.elevenlabs_streaming, "transcrição pela ElevenLabs");
+  const urlWebhook = criar.recording_config.realtime_endpoints[0].url;
+  const tk = new URL(urlWebhook).searchParams.get("t");
+  // Token errado é recusado
+  let w = await worker.fetch(new Request(base + `/webhook/dante/?r=${rid}&t=errado`, { method: "POST", body: "{}" }), env, ctx);
+  ok(w.status === 401, "token errado recusado");
+  const fala = async (nome, pid, texto) => {
+    const ev = { event: "transcript.data", data: { data: { words: texto.split(" ").map((p, i) => ({ text: p, start_timestamp: { relative: i, absolute: new Date(Date.now() + i).toISOString() } })), participant: { id: pid, name: nome, is_host: pid === 1 } }, bot: { id: "bot-123" } } };
+    const r = await worker.fetch(new Request(urlWebhook, { method: "POST", body: JSON.stringify(ev), headers: { "content-type": "application/json" } }), env, ctx);
+    return r.status;
+  };
+  ok((await fala("Gino Terentim", 1, "Bom dia a todos, vamos começar.")) === 200, "fala gravada");
+  ok((await fala("Thais Massini", 2, "A agenda está fechada.")) === 200, "fala 2");
+  ok((await fala("Dante (IA)", 9, "Dante falando sozinho")) === 200, "própria voz ignorada");
+  const antesDante = globalThis.chamadasDante || 0;
+  await fala("Gino Terentim", 1, "Dante, quando sai a proposta do BV?");
+  await Promise.all(pendentes.splice(0));
+  ok((globalThis.chamadasDante || 0) === antesDante + 1, "Dante pensou uma vez");
+  let det = await req(`/api/dante/reunioes/${rid}`);
+  ok(det.j.falas.length === 3, "três falas (sem a do próprio Dante): " + det.j.falas.length);
+  ok(det.j.reuniao.gino_participante === "1", "identificou o Gino");
+  const it = det.j.intervencoes[0];
+  ok(it.status === "pronta" && !/—/.test(it.voz), "intervenção pronta e sem travessão");
+  const envios = chamadas.filter((c) => c.url.includes("send_chat_message"));
+  ok(envios.some((c) => c.corpo.to === "everyone" && /Proposta_BV/.test(c.corpo.message)), "chat para todos");
+  ok(envios.some((c) => c.corpo.to === "1" && /desconto/.test(c.corpo.message)), "privado para o Gino");
+  // Página do avatar
+  let a = await req(`/api/dante-agente/${rid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+  ok(a.j.intervencao && a.j.intervencao.id === it.id, "avatar recebe a fala");
+  a = await req(`/api/dante-agente/${rid}/audio/${it.id}?t=${encodeURIComponent(tk)}`);
+  ok(a.status !== 200, "sem chave da ElevenLabs, sem áudio");
+  env.ELEVENLABS_API_KEY = "xi"; await req("/api/dante/config", { method: "PUT", corpo: { voz_id: "voz1" } });
+  const ra = await worker.fetch(new Request(base + `/api/dante-agente/${rid}/audio/${it.id}?t=${encodeURIComponent(tk)}`), env, ctx);
+  ok(ra.status === 200 && ra.headers.get("content-type") === "audio/mpeg", "áudio da fala");
+  await req(`/api/dante-agente/${rid}/falou/${it.id}?t=${encodeURIComponent(tk)}`, { method: "POST" });
+  a = await req(`/api/dante-agente/${rid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+  ok(!a.j.intervencao, "fala não se repete");
+  a = await req(`/api/dante-agente/${rid}/proxima?depois=0&t=errado`);
+  ok(a.status === 401, "avatar com token errado");
+  // Aprendizado proposto, aprovar
+  let est = await req("/api/dante/estado");
+  const prop = est.j.aprendizados.find((p) => p.status === "proposto");
+  ok(prop, "aprendizado proposto");
+  await req(`/api/dante/aprendizados/${prop.id}`, { method: "PATCH", corpo: { status: "aprovado" } });
+  est = await req("/api/dante/estado");
+  ok(est.j.aprendizados.find((p) => p.id === prop.id).status === "aprovado", "aprovado");
+  // Sair e ata
+  await req(`/api/dante/reunioes/${rid}/sair`, { method: "POST" });
+  await Promise.all(pendentes.splice(0));
+  det = await req(`/api/dante/reunioes/${rid}`);
+  ok(det.j.reuniao.status === "encerrada" && /Resumo/.test(det.j.reuniao.ata || ""), "ata gerada ao sair");
+  ok(!("token" in det.j.reuniao), "token não vaza para o painel");
+  console.log("Dante ok.");
 }

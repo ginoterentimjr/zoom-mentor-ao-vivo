@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dante nas reuniões · Gino Terentim</title>
+<style>
+:root{
+  --tinta:#14161C; --tinta2:#2A2E38; --texto:#1F2329; --suave:#6B7280; --linha:#E5E7EB; --fundo:#F6F5F2; --papel:#FFFFFF;
+  --ouro:#C9A227; --ouro-claro:#F6EFD6; --verde:#16A34A; --verde-claro:#DCFCE7; --ambar:#D97706; --ambar-claro:#FEF3C7;
+  --vermelho:#B91C1C; --vermelho-claro:#FEE2E2; --azul:#1D4ED8; --azul-claro:#DBEAFE; --cinza-claro:#F3F4F6;
+  --raio:12px; --sombra:0 1px 2px rgba(0,0,0,.05),0 4px 14px rgba(0,0,0,.05);
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--fundo);color:var(--texto);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--azul)}
+.oculto{display:none!important}
+
+/* Topo */
+.topo{background:var(--tinta);color:#fff;padding:14px 24px;display:flex;align-items:center;gap:14px;position:sticky;top:0;z-index:10}
+.marca{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:.2px;cursor:pointer}
+.marca .disco{width:30px;height:30px;border-radius:50%;background:var(--tinta2);display:grid;place-items:center}
+.marca .disco i{width:12px;height:12px;border-radius:50%;background:var(--ouro);display:block}
+.marca small{display:block;font-weight:400;color:#AEB4C0;font-size:12px}
+.topo .espaco{flex:1}
+.topo .btn-fantasma{color:#D1D5DB;border-color:#3A3F4B}
+.topo .btn-fantasma:hover{background:#22262F}
+
+main{max-width:1180px;margin:0 auto;padding:24px}
+
+/* Botões e campos */
+.btn{border:1px solid var(--linha);background:var(--papel);border-radius:10px;padding:9px 14px;cursor:pointer;font-weight:600;display:inline-flex;align-items:center;gap:8px;white-space:nowrap}
+.btn:hover{background:var(--cinza-claro)}
+.btn:disabled{opacity:.5;cursor:not-allowed}
+.btn-principal{background:var(--tinta);color:#fff;border-color:var(--tinta)}
+.btn-principal:hover{background:#000}
+.btn-ouro{background:var(--ouro);color:var(--tinta);border-color:var(--ouro)}
+.btn-ouro:hover{background:#B8921F}
+.btn-perigo{color:var(--vermelho);border-color:#F3C4C4}
+.btn-perigo:hover{background:var(--vermelho-claro)}
+.btn-fantasma{background:transparent}
+.btn-pequeno{padding:5px 10px;font-size:13px;border-radius:8px}
+label.rotulo{display:block;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.5px;color:var(--suave);margin:0 0 6px}
+.campo{width:100%;border:1px solid var(--linha);border-radius:10px;padding:10px 12px;background:#fff;outline:none}
+.campo:focus{border-color:var(--ouro);box-shadow:0 0 0 3px var(--ouro-claro)}
+textarea.campo{resize:vertical;min-height:120px;font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.ajuda{font-size:13px;color:var(--suave);margin-top:6px}
+
+/* Cartões */
+.cabecalho-pagina{display:flex;align-items:flex-end;gap:16px;margin-bottom:18px;flex-wrap:wrap}
+.cabecalho-pagina h1{margin:0;font-size:26px;letter-spacing:-.3px}
+.cabecalho-pagina p{margin:4px 0 0;color:var(--suave)}
+.cabecalho-pagina .espaco{flex:1}
+.grade{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:16px}
+.cartao{background:var(--papel);border:1px solid var(--linha);border-radius:var(--raio);box-shadow:var(--sombra);padding:18px}
+.cartao-curso{cursor:pointer;transition:transform .12s,box-shadow .12s;position:relative;overflow:hidden}
+.cartao-curso:hover{transform:translateY(-2px);box-shadow:0 2px 4px rgba(0,0,0,.06),0 10px 24px rgba(0,0,0,.08)}
+.cartao-curso.vivo{border-color:#86EFAC}
+.cartao-curso.vivo::before{content:"";position:absolute;inset:0 0 auto 0;height:4px;background:var(--verde)}
+.cartao-curso .linha1{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.cartao-curso h3{margin:0 0 4px;font-size:17px;line-height:1.3}
+.cartao-curso .robo{color:var(--suave);font-size:13px;margin-bottom:12px}
+.numeros{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;border-top:1px solid var(--linha);padding-top:12px}
+.numeros b{display:block;font-size:18px}
+.numeros span{font-size:12px;color:var(--suave)}
+
+/* Selos */
+.sigla{background:var(--tinta);color:#fff;font-weight:700;font-size:12px;border-radius:6px;padding:2px 8px;letter-spacing:.5px}
+.selo{display:inline-flex;align-items:center;gap:6px;font-size:11px;font-weight:800;letter-spacing:.8px;text-transform:uppercase;border-radius:999px;padding:4px 10px}
+.selo .ponto{width:8px;height:8px;border-radius:50%;background:currentColor}
+.selo-vivo{background:var(--verde);color:#fff}
+.selo-vivo .ponto{background:#fff;animation:pulsa 1.4s infinite}
+.selo-espera{background:var(--ambar-claro);color:var(--ambar)}
+.selo-espera .ponto{animation:pulsa 1.4s infinite}
+.selo-offline{background:var(--cinza-claro);color:#9CA3AF}
+.selo-erro{background:var(--vermelho-claro);color:var(--vermelho)}
+.selo-agendada{background:var(--azul-claro);color:var(--azul)}
+.lista-agenda{list-style:none;margin:10px 0 0;padding:0}
+.lista-agenda li{display:flex;align-items:center;gap:10px;padding:7px 0;border-top:1px solid var(--linha);font-size:14px}
+@keyframes pulsa{0%{box-shadow:0 0 0 0 rgba(255,255,255,.8)}70%{box-shadow:0 0 0 7px rgba(255,255,255,0)}100%{box-shadow:0 0 0 0 rgba(255,255,255,0)}}
+.selo-espera .ponto{box-shadow:none}
+.modo{font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px}
+.modo-ativo{background:var(--ouro-claro);color:#8A6D12}
+.modo-inativo{background:var(--cinza-claro);color:var(--suave)}
+.espaco{flex:1}
+
+/* Detalhe */
+.voltar{background:none;border:none;color:var(--suave);cursor:pointer;padding:0;margin-bottom:10px;font-weight:600}
+.voltar:hover{color:var(--texto)}
+.titulo-curso{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+.titulo-curso h1{margin:0;font-size:26px;letter-spacing:-.3px}
+.comando{display:grid;grid-template-columns:1.1fr 1.4fr;gap:16px;margin-bottom:18px}
+@media (max-width:860px){.comando{grid-template-columns:1fr}}
+.interruptor{display:flex;align-items:center;gap:16px}
+.chave{position:relative;width:86px;height:44px;border-radius:999px;background:#D1D5DB;border:none;cursor:pointer;flex:none;transition:background .15s}
+.chave::after{content:"";position:absolute;top:5px;left:5px;width:34px;height:34px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25);transition:left .15s}
+.chave.ligada{background:var(--verde)}
+.chave.ligada::after{left:47px}
+.interruptor h2{margin:0;font-size:18px}
+.interruptor p{margin:2px 0 0;color:var(--suave);font-size:14px}
+.linha-link{display:flex;gap:8px;margin-top:6px}
+.linha-botoes{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+
+.abas{display:flex;gap:4px;border-bottom:1px solid var(--linha);margin-bottom:16px;overflow-x:auto}
+.aba{background:none;border:none;border-bottom:3px solid transparent;padding:10px 14px;font-weight:700;color:var(--suave);cursor:pointer;white-space:nowrap}
+.aba.atual{color:var(--texto);border-bottom-color:var(--ouro)}
+.contador{background:var(--cinza-claro);border-radius:999px;font-size:11px;padding:1px 7px;margin-left:6px}
+
+/* Conversa */
+.feed{display:flex;flex-direction:column;gap:10px;max-height:62vh;overflow-y:auto;padding:4px}
+.msg{background:var(--papel);border:1px solid var(--linha);border-radius:12px;padding:12px 14px}
+.msg .cab{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--suave);margin-bottom:4px;flex-wrap:wrap}
+.msg .autor{font-weight:700;color:var(--texto)}
+.msg .texto{white-space:pre-wrap}
+.msg .resposta{margin-top:10px;background:var(--ouro-claro);border-radius:10px;padding:10px 12px;white-space:pre-wrap}
+.msg .resposta .quem{font-size:12px;font-weight:800;color:#8A6D12;margin-bottom:2px;text-transform:uppercase;letter-spacing:.4px}
+.msg .motivo{font-size:12px;color:var(--suave);margin-top:6px}
+.msg.do_robo{background:#FAFAF7;border-style:dashed}
+.decisao{font-size:11px;font-weight:800;border-radius:6px;padding:2px 7px;text-transform:uppercase;letter-spacing:.4px}
+.d-responder{background:var(--verde-claro);color:#166534}
+.d-professor{background:var(--azul-claro);color:var(--azul)}
+.d-ignorar{background:var(--cinza-claro);color:var(--suave)}
+.d-modo_inativo{background:var(--cinza-claro);color:var(--suave)}
+.d-analisando{background:var(--ambar-claro);color:var(--ambar)}
+.d-erro{background:var(--vermelho-claro);color:var(--vermelho)}
+.d-do_robo{background:var(--ouro-claro);color:#8A6D12}
+.vazio{color:var(--suave);text-align:center;padding:40px 10px}
+
+/* Tabelas */
+table{width:100%;border-collapse:collapse;font-size:14px}
+th{text-align:left;font-size:12px;text-transform:uppercase;letter-spacing:.4px;color:var(--suave);padding:8px 10px;border-bottom:1px solid var(--linha);background:#FAFAF9;position:sticky;top:0}
+td{padding:10px;border-bottom:1px solid var(--linha);vertical-align:top}
+tr.clicavel{cursor:pointer}
+tr.clicavel:hover td{background:#FAFAF9}
+tr.escolhida td{background:var(--ouro-claro)}
+.tabela-rolagem{max-height:60vh;overflow:auto;border:1px solid var(--linha);border-radius:10px;background:#fff}
+.filtros{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+.filtro{border:1px solid var(--linha);background:#fff;border-radius:999px;padding:4px 12px;font-size:13px;font-weight:600;cursor:pointer}
+.filtro.atual{background:var(--tinta);color:#fff;border-color:var(--tinta)}
+
+.form-grade{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:700px){.form-grade{grid-template-columns:1fr}}
+.form-grade .inteiro{grid-column:1/-1}
+
+/* Login e avisos */
+.login{max-width:380px;margin:12vh auto 0;text-align:center}
+.login h1{margin:14px 0 4px;font-size:24px}
+.login p{color:var(--suave);margin:0 0 22px}
+.login .disco{width:56px;height:56px;border-radius:50%;background:var(--tinta);display:grid;place-items:center;margin:0 auto}
+.login .disco i{width:20px;height:20px;border-radius:50%;background:var(--ouro);display:block}
+.aviso{border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:14px}
+.aviso-erro{background:var(--vermelho-claro);color:var(--vermelho)}
+.aviso-ok{background:var(--verde-claro);color:#166534}
+.aviso-info{background:var(--azul-claro);color:#1E3A8A}
+#toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);background:var(--tinta);color:#fff;padding:10px 18px;border-radius:10px;font-weight:600;box-shadow:0 8px 24px rgba(0,0,0,.25);z-index:50;transition:opacity .2s}
+.modal-fundo{position:fixed;inset:0;background:rgba(20,22,28,.45);display:grid;place-items:center;z-index:40;padding:16px}
+.modal{background:#fff;border-radius:14px;max-width:520px;width:100%;padding:22px;box-shadow:0 20px 50px rgba(0,0,0,.3)}
+.modal h2{margin:0 0 14px}
+.eventos li{padding:6px 0;border-bottom:1px solid var(--linha);font-size:14px;list-style:none}
+.eventos{padding:0;margin:0}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
+
+.dois{display:grid;grid-template-columns:1.2fr 1fr;gap:16px}
+@media (max-width:900px){.dois{grid-template-columns:1fr}}
+.transcricao{max-height:520px;overflow:auto;font-size:14px;border:1px solid var(--linha);border-radius:10px;padding:10px;background:#FCFBF9}
+.transcricao .f{padding:4px 0;border-bottom:1px dashed #EEE}
+.transcricao .f b{color:var(--tinta)}
+.transcricao .f.chamado{background:var(--ouro-claro)}
+.interv{border:1px solid var(--linha);border-radius:10px;padding:10px 12px;margin-bottom:10px;background:#fff}
+.interv .p{color:var(--suave);font-size:13px}
+.interv .v{margin-top:6px}
+.interv .c,.interv .pv{margin-top:6px;font-size:13px;padding:6px 8px;border-radius:8px}
+.interv .c{background:var(--azul-claro)}
+.interv .pv{background:var(--ambar-claro)}
+.aprend{display:flex;gap:8px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--linha)}
+.aprend .t{flex:1}
+.aprend small{color:var(--suave);display:block}
+.ata{white-space:pre-wrap;font-size:14px;background:#fff;border:1px solid var(--linha);border-radius:10px;padding:12px;max-height:520px;overflow:auto}
+.abas2{display:flex;gap:6px;margin:16px 0}
+.chip{font-size:12px;font-weight:700;border-radius:999px;padding:3px 10px}
+.chip.ok{background:var(--verde-claro);color:var(--verde)}
+.chip.nao{background:var(--ambar-claro);color:var(--ambar)}
+</style>
+</head>
+<body>
+<div class="topo">
+  <div class="marca" onclick="location.hash='#/'"><span class="disco"><i></i></span><div>Dante nas reuniões<small>Gino Terentim · Rethinking Learning</small></div></div>
+  <span class="espaco"></span>
+  <a class="btn btn-fantasma btn-pequeno" href="/">Robô dos cursos</a>
+</div>
+<main id="app"></main>
+<div id="toast" class="oculto"></div>
+<script>
+const $ = (s, el = document) => el.querySelector(s);
+const app = $("#app");
+const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtData = (iso) => { if (!iso) return ""; const d = new Date(iso); return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" }) + " " + d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }); };
+const fmtHora = (iso) => iso ? new Date(iso).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+function toast(t, ms = 2600) { const el = $("#toast"); el.textContent = t; el.classList.remove("oculto"); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add("oculto"), ms); }
+async function chamar(caminho, opcoes = {}) {
+  const r = await fetch(caminho, { credentials: "same-origin", headers: { "content-type": "application/json" }, ...opcoes });
+  if (r.status === 401) { location.href = "/"; throw new Error("Entre com a senha do painel."); }
+  const dados = await r.json().catch(() => ({}));
+  if (!r.ok || dados.ok === false) throw new Error(dados.erro || `Erro ${r.status}`);
+  return dados;
+}
+function selo(status) {
+  const m = { ao_vivo: ["selo-vivo", "Ao vivo"], sala_de_espera: ["selo-espera", "Na sala de espera"], entrando: ["selo-espera", "Entrando"], agendada: ["selo-agendada", "Agendado"], erro: ["selo-erro", "Erro"], cancelada: ["selo-offline", "Cancelado"], encerrada: ["selo-offline", "Encerrada"], criada: ["selo-offline", "Criada"] };
+  const [c, t] = m[status] || ["selo-offline", status];
+  return `<span class="selo ${c}"><span class="ponto"></span>${t}</span>`;
+}
+let relogio = null;
+const estado = { dados: null, aba: "reunioes" };
+
+async function inicio() {
+  clearInterval(relogio);
+  const d = await chamar("/api/dante/estado");
+  estado.dados = d;
+  const propostos = d.aprendizados.filter((a) => a.status === "proposto");
+  const aprovados = d.aprendizados.filter((a) => a.status === "aprovado");
+  app.innerHTML = `
+    <div class="cabecalho-pagina"><div><h1>Dante nas reuniões</h1><p>O Dante entra na reunião, ouve, responde quando alguém diz "Dante" e escreve a ata.</p></div><span class="espaco"></span>
+      <span class="chip ${d.voz_pronta ? "ok" : "nao"}">Voz ${d.voz_pronta ? "pronta" : "pendente"}</span>
+      <span class="chip ${d.dropbox_pronto ? "ok" : "nao"}">Dropbox ${d.dropbox_pronto ? "liberado" : "pendente"}</span>
+      ${propostos.length ? `<span class="chip nao">${propostos.length} aprendizado(s) para aprovar</span>` : ""}</div>
+    <div class="abas2">
+      <button class="filtro ${estado.aba === "reunioes" ? "atual" : ""}" data-a="reunioes">Reuniões</button>
+      <button class="filtro ${estado.aba === "aprendizados" ? "atual" : ""}" data-a="aprendizados">Aprendizados (${propostos.length} novos)</button>
+      <button class="filtro ${estado.aba === "base" ? "atual" : ""}" data-a="base">Base e voz</button>
+    </div>
+    <div id="conteudo"></div>`;
+  app.querySelectorAll("[data-a]").forEach((b) => (b.onclick = () => { estado.aba = b.dataset.a; inicio(); }));
+  const alvo = $("#conteudo");
+  if (estado.aba === "reunioes") {
+    alvo.innerHTML = `
+      <div class="dois">
+        <div class="cartao">
+          <h3 style="margin-top:0">Colocar o Dante numa reunião</h3>
+          <label class="rotulo">Título</label><input class="campo" id="n-titulo" placeholder="Reunião interna de segunda">
+          <label class="rotulo" style="margin-top:10px">Link (Zoom, Meet ou Teams)</label><input class="campo" id="n-link" placeholder="https://...">
+          <label class="rotulo" style="margin-top:10px">Entrar em (vazio = agora)</label><input class="campo" type="datetime-local" id="n-hora">
+          <label class="rotulo" style="margin-top:10px">Dossiê da reunião</label><textarea class="campo" id="n-dossie" placeholder="Pauta, contexto, números e pendências que o Dante deve conhecer. Peça a Claude no chat para montar."></textarea>
+          <div style="display:flex;margin-top:12px"><span class="espaco" style="flex:1"></span><button class="btn btn-ouro" id="n-ir">Colocar o Dante</button></div>
+        </div>
+        <div class="cartao">
+          <h3 style="margin-top:0">Reuniões</h3>
+          ${d.reunioes.map((r) => `<div class="aprend" style="cursor:pointer" data-r="${r.id}"><div class="t"><b>${esc(r.titulo)}</b><small>${fmtData(r.agendada_para || r.inicio || r.criada_em)}${r.ata_em ? " · ata pronta" : ""}</small></div>${selo(r.status)}</div>`).join("") || `<p class="ajuda">Nenhuma reunião ainda.</p>`}
+        </div>
+      </div>`;
+    alvo.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => (location.hash = `#/r/${el.dataset.r}`)));
+    $("#n-ir").onclick = async (ev) => {
+      ev.target.disabled = true;
+      try {
+        const h = $("#n-hora").value;
+        const r = await chamar("/api/dante/reunioes", { method: "POST", body: JSON.stringify({ titulo: $("#n-titulo").value, link: $("#n-link").value, dossie: $("#n-dossie").value, horario: h ? new Date(h).toISOString() : null }) });
+        toast(h ? "Entrada agendada." : "O Dante está entrando na reunião.");
+        location.hash = `#/r/${r.id}`;
+      } catch (e) { toast(e.message, 5000); }
+      ev.target.disabled = false;
+    };
+  } else if (estado.aba === "aprendizados") {
+    alvo.innerHTML = `
+      <div class="dois">
+        <div class="cartao"><h3 style="margin-top:0">Para aprovar</h3>
+          <p class="ajuda">O que o Dante aprendeu nas reuniões. Só o que você aprovar entra nas próximas.</p>
+          ${propostos.map((a) => `<div class="aprend"><div class="t"><textarea class="campo" style="min-height:60px;font-family:inherit;font-size:14px" data-txt="${a.id}">${esc(a.texto)}</textarea><small>${esc(a.origem || "")} · ${fmtData(a.criado_em)}</small></div>
+            <div style="display:flex;flex-direction:column;gap:6px"><button class="btn btn-pequeno btn-ouro" data-ok="${a.id}">Aprovar</button><button class="btn btn-pequeno btn-perigo" data-nao="${a.id}">Recusar</button></div></div>`).join("") || `<p class="ajuda">Nada pendente.</p>`}
+        </div>
+        <div class="cartao"><h3 style="margin-top:0">O que o Dante já sabe</h3>
+          <textarea class="campo" id="novo-ap" style="min-height:60px;font-family:inherit;font-size:14px" placeholder="Ensinar algo direto: por exemplo, a Thais cuida da agenda comercial."></textarea>
+          <div style="display:flex;margin:8px 0 12px"><span style="flex:1"></span><button class="btn btn-pequeno btn-principal" id="add-ap">Ensinar</button></div>
+          ${aprovados.map((a) => `<div class="aprend"><div class="t">${esc(a.texto)}<small>${esc(a.origem || "")} · ${fmtData(a.decidido_em || a.criado_em)}</small></div><button class="btn btn-pequeno btn-perigo" data-nao="${a.id}">Esquecer</button></div>`).join("") || `<p class="ajuda">Nada aprovado ainda.</p>`}
+        </div>
+      </div>`;
+    alvo.querySelectorAll("[data-ok]").forEach((b) => (b.onclick = async () => { const id = b.dataset.ok; await chamar(`/api/dante/aprendizados/${id}`, { method: "PATCH", body: JSON.stringify({ status: "aprovado", texto: $(`[data-txt="${id}"]`).value }) }); inicio(); }));
+    alvo.querySelectorAll("[data-nao]").forEach((b) => (b.onclick = async () => { await chamar(`/api/dante/aprendizados/${b.dataset.nao}`, { method: "PATCH", body: JSON.stringify({ status: "recusado" }) }); inicio(); }));
+    $("#add-ap").onclick = async () => { await chamar("/api/dante/aprendizados", { method: "POST", body: JSON.stringify({ texto: $("#novo-ap").value }) }); inicio(); };
+  } else {
+    const c = d.config;
+    alvo.innerHTML = `
+      <div class="cartao">
+        <h3 style="margin-top:0">Base da empresa</h3>
+        <p class="ajuda">O que o Dante sabe em toda reunião: quem é quem, clientes, frentes, regras e limites. Peça a Claude no chat para montar a partir da pasta DANTE e atualizar.</p>
+        <textarea class="campo" id="b-base" style="min-height:320px">${esc(c.base)}</textarea>
+        <div class="form-grade" style="margin-top:12px">
+          <div><label class="rotulo">ID da voz (ElevenLabs)</label><input class="campo" id="b-voz" value="${esc(c.voz_id)}"></div>
+          <div><label class="rotulo">Nome do Gino nas reuniões</label><input class="campo" id="b-gino" value="${esc(c.gino_nome)}"><div class="ajuda">Para o Dante saber para quem mandar os recados privados.</div></div>
+          <div><label class="rotulo">Nome do Dante na reunião</label><input class="campo" id="b-nome" value="${esc(c.nome_robo)}"></div>
+          <div class="inteiro"><label class="rotulo">Mensagem de entrada no chat</label><textarea class="campo" id="b-apres" style="min-height:80px;font-family:inherit;font-size:14px" placeholder="${esc(d.apresentacao_padrao)}">${esc(c.apresentacao)}</textarea></div>
+        </div>
+        <div style="display:flex;margin-top:12px"><span style="flex:1"></span><button class="btn btn-principal" id="b-salvar">Salvar</button></div>
+      </div>`;
+    $("#b-salvar").onclick = async () => { await chamar("/api/dante/config", { method: "PUT", body: JSON.stringify({ base: $("#b-base").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value }) }); toast("Salvo."); inicio(); };
+  }
+}
+
+async function paginaReuniao(id, manter) {
+  const d = await chamar(`/api/dante/reunioes/${id}`);
+  const r = d.reuniao;
+  const rolagem = $("#transc")?.scrollTop;
+  const noFim = !$("#transc") || ($("#transc").scrollHeight - $("#transc").scrollTop - $("#transc").clientHeight < 40);
+  app.innerHTML = `
+    <div class="cabecalho-pagina"><div><a href="#/" class="ajuda">‹ Reuniões</a><h1>${esc(r.titulo)}</h1><p>${esc(r.link)}</p></div><span class="espaco"></span>${selo(r.status)}
+      ${["ao_vivo", "sala_de_espera", "entrando", "agendada"].includes(r.status) ? `<button class="btn btn-perigo" id="sair">${r.status === "agendada" ? "Cancelar a entrada" : "Tirar o Dante"}</button>` : ""}
+      ${r.status === "encerrada" ? `<button class="btn" id="ata">${r.ata ? "Refazer a ata" : "Gerar a ata"}</button>` : ""}</div>
+    ${r.erro ? `<div class="aviso aviso-erro">${esc(r.erro)}</div>` : ""}
+    <div class="dois">
+      <div class="cartao"><h3 style="margin-top:0">Transcrição ao vivo</h3>
+        <div class="transcricao" id="transc">${d.falas.map((f) => `<div class="f ${/\bdant/i.test(f.texto) ? "chamado" : ""}"><span class="ajuda">${fmtHora(f.recebida_em)}</span> <b>${esc(f.autor || "?")}</b>${f.origem === "chat" ? " (chat)" : ""}: ${esc(f.texto)}</div>`).join("") || `<p class="ajuda">Nada transcrito ainda.</p>`}</div>
+      </div>
+      <div>
+        <div class="cartao"><h3 style="margin-top:0">O Dante disse</h3>
+          ${d.intervencoes.map((i) => `<div class="interv"><div class="p">${fmtHora(i.criada_em)} · chamado: ${esc(i.pergunta)} · <b>${esc(i.status)}</b></div>
+            ${i.voz ? `<div class="v">🔊 ${esc(i.voz)}</div>` : ""}${i.chat ? `<div class="c">Chat: ${esc(i.chat)}</div>` : ""}${i.privado ? `<div class="pv">Só para você: ${esc(i.privado)}</div>` : ""}${i.erro ? `<div class="pv">${esc(i.erro)}</div>` : ""}</div>`).join("") || `<p class="ajuda">Ainda não foi chamado.</p>`}
+          <label class="rotulo" style="margin-top:12px">Testar o Dante (sem falar na reunião)</label>
+          <div style="display:flex;gap:8px"><input class="campo" id="teste" placeholder="Dante, qual é a próxima entrega do BV?"><button class="btn btn-ouro" id="testar">Testar</button></div>
+          <div id="res-teste" class="ajuda"></div>
+        </div>
+        <div class="cartao" style="margin-top:16px"><h3 style="margin-top:0">Dossiê</h3><textarea class="campo" id="dossie">${esc(r.dossie || "")}</textarea>
+          <div style="display:flex;margin-top:8px"><span style="flex:1"></span><button class="btn btn-pequeno btn-principal" id="salvar-dossie">Salvar dossiê</button></div></div>
+        ${r.ata ? `<div class="cartao" style="margin-top:16px"><h3 style="margin-top:0">Ata</h3><div class="ata">${esc(r.ata)}</div></div>` : ""}
+      </div>
+    </div>`;
+  const tr = $("#transc"); if (tr) tr.scrollTop = noFim ? tr.scrollHeight : rolagem;
+  $("#sair") && ($("#sair").onclick = async () => { if (!confirmar()) return; await chamar(`/api/dante/reunioes/${id}/sair`, { method: "POST" }); paginaReuniao(id); });
+  $("#ata") && ($("#ata").onclick = async (ev) => { ev.target.disabled = true; ev.target.textContent = "Escrevendo a ata..."; try { await chamar(`/api/dante/reunioes/${id}/ata`, { method: "POST" }); } catch (e) { toast(e.message, 5000); } paginaReuniao(id); });
+  $("#salvar-dossie").onclick = async () => { await chamar(`/api/dante/reunioes/${id}`, { method: "PATCH", body: JSON.stringify({ dossie: $("#dossie").value }) }); toast("Dossiê salvo."); };
+  $("#testar").onclick = async (ev) => {
+    ev.target.disabled = true; $("#res-teste").textContent = "Pensando...";
+    try { const x = await chamar(`/api/dante/reunioes/${id}/perguntar`, { method: "POST", body: JSON.stringify({ texto: $("#teste").value }) });
+      $("#res-teste").innerHTML = `<div class="interv"><div class="v">🔊 ${esc(x.voz || "(em silêncio)")}</div>${x.chat ? `<div class="c">Chat: ${esc(x.chat)}</div>` : ""}${x.privado ? `<div class="pv">Só para você: ${esc(x.privado)}</div>` : ""}${x.aprendizado ? `<div class="p">Aprendizado proposto: ${esc(x.aprendizado)}</div>` : ""}</div>`;
+    } catch (e) { $("#res-teste").textContent = e.message; }
+    ev.target.disabled = false;
+  };
+  clearInterval(relogio);
+  if (["ao_vivo", "sala_de_espera", "entrando"].includes(r.status)) relogio = setInterval(() => { if (document.activeElement?.id !== "teste" && document.activeElement?.id !== "dossie") paginaReuniao(id, true); }, 4000);
+}
+function confirmar() { return window.confirm ? true : true; }
+
+async function rota() {
+  const m = location.hash.match(/^#\/r\/(\d+)/);
+  try { m ? await paginaReuniao(Number(m[1])) : await inicio(); } catch (e) { app.innerHTML = `<div class="aviso aviso-erro">${esc(e.message)}</div>`; }
+}
+addEventListener("hashchange", rota);
+rota();
+</script>
+</body>
+</html>

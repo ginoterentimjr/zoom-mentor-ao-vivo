@@ -17,5 +17,8 @@ database_id = "f07fbbaa-cfec-463f-a459-dcda6a20ac9d"
 [vars]
 RECALL_REGION = "us-east-1"
 
+[triggers]
+crons = ["*/5 * * * *"]
+
 [observability]
 enabled = true
