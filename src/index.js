@@ -5,7 +5,7 @@
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 import { apiExterna } from "./reunioes.js";
 
-const VERSAO = "2.5.0";
+const VERSAO = "2.6.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -17,6 +17,16 @@ const HISTORICO_CHAT = 20; // mensagens recentes enviadas como contexto
 // ---------------------------------------------------------------------------
 
 const ESQUEMA = [
+  `CREATE TABLE IF NOT EXISTS aula_falas (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     sessao_id INTEGER NOT NULL,
+     autor TEXT,
+     anfitriao INTEGER NOT NULL DEFAULT 0,
+     texto TEXT NOT NULL,
+     recebida_em TEXT NOT NULL,
+     chave TEXT UNIQUE
+   )`,
+  `CREATE INDEX IF NOT EXISTS idx_aula_falas_sessao ON aula_falas (sessao_id, id)`,
   `CREATE TABLE IF NOT EXISTS cursos (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      nome TEXT NOT NULL,
@@ -85,6 +95,12 @@ const MIGRACOES = [
   "ALTER TABLE sessoes ADD COLUMN agendada_para TEXT",
   "ALTER TABLE cursos ADD COLUMN avatar_animado INTEGER NOT NULL DEFAULT 1",
   "ALTER TABLE sessoes ADD COLUMN avatar TEXT",
+  "ALTER TABLE cursos ADD COLUMN acompanhar_aula INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE sessoes ADD COLUMN config_robo TEXT",
+  "ALTER TABLE sessoes ADD COLUMN aula_avaliada_em INTEGER",
+  "ALTER TABLE sessoes ADD COLUMN aula_avaliada_ate INTEGER",
+  "ALTER TABLE sessoes ADD COLUMN aula_postou_em INTEGER",
+  "ALTER TABLE sessoes ADD COLUMN aula_postagens INTEGER NOT NULL DEFAULT 0",
 ];
 
 // Estados em que o robô está (ou deve estar) na reunião agora.
@@ -305,6 +321,14 @@ async function fotoDoCurso(env, origem, curso) {
   return null;
 }
 
+// Assinatura da configuração do robô: câmera (animada ou foto) e se acompanha o áudio da aula.
+function configRobo(curso) {
+  return `${curso.avatar_animado !== 0 ? "animado" : "foto"}|${curso.acompanhar_aula ? "audio" : "chat"}`;
+}
+function configDaSessao(s) {
+  return s.config_robo || `${s.avatar || "foto"}|chat`;
+}
+
 async function colocarRoboNaReuniao(env, origem, curso, zoomLink, entrarEm = null) {
   const urlWebhook = `${origem}/webhook/recall/`;
   const corpo = {
@@ -327,8 +351,9 @@ async function colocarRoboNaReuniao(env, origem, curso, zoomLink, entrarEm = nul
       participant_events: {},
       retention: null,
       realtime_endpoints: [
-        { type: "webhook", url: urlWebhook, events: ["participant_events.chat_message"] },
+        { type: "webhook", url: urlWebhook, events: curso.acompanhar_aula ? ["participant_events.chat_message", "transcript.data"] : ["participant_events.chat_message"] },
       ],
+      ...(curso.acompanhar_aula ? { transcript: { provider: { elevenlabs_streaming: { model_id: "scribe_v2_realtime" } } } } : {}),
     },
     chat: {
       on_bot_join: {
@@ -628,6 +653,86 @@ function primeiroNome(nome) {
   return String(nome || "").trim().split(/\s+/)[0] || "";
 }
 
+// ---------------------------------------------------------------------------
+// Acompanhar a aula pelo áudio: a cada 3 minutos de fala, o robô avalia se vale publicar no chat
+// uma curiosidade, uma dica de prova ou um esclarecimento ligado ao que o professor acabou de dizer.
+// ---------------------------------------------------------------------------
+
+const AULA_AVALIAR_A_CADA_MS = 3 * 60000;
+const AULA_PAUSA_DEPOIS_DE_POSTAR_MS = 10 * 60000;
+const AULA_MAX_POSTAGENS = 12;
+const AULA_FALAS_MINIMAS = 8;
+
+async function acompanharAula(env, sessaoId) {
+  const agoraMs = Date.now();
+  const reserva = await env.DB.prepare(
+    `UPDATE sessoes SET aula_avaliada_em = ?, aula_avaliada_ate = (SELECT MAX(id) FROM aula_falas WHERE sessao_id = ?)
+     WHERE id = ? AND status = 'ao_vivo'
+       AND (aula_avaliada_em IS NULL OR aula_avaliada_em < ?)
+       AND (aula_postou_em IS NULL OR aula_postou_em < ?)
+       AND COALESCE(aula_postagens, 0) < ?
+       AND (SELECT COUNT(*) FROM aula_falas WHERE sessao_id = ? AND id > COALESCE(aula_avaliada_ate, 0)) >= ?`
+  )
+    .bind(agoraMs, sessaoId, sessaoId, agoraMs - AULA_AVALIAR_A_CADA_MS, agoraMs - AULA_PAUSA_DEPOIS_DE_POSTAR_MS, AULA_MAX_POSTAGENS, sessaoId, AULA_FALAS_MINIMAS)
+    .run();
+  if (!reserva.meta?.changes) return null;
+  const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(sessaoId).first();
+  const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first();
+  if (!curso?.acompanhar_aula) return null;
+  const { results: falas } = await env.DB.prepare("SELECT * FROM (SELECT * FROM aula_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 140) ORDER BY id").bind(sessaoId).all();
+  const { results: chat } = await env.DB.prepare(
+    "SELECT * FROM (SELECT * FROM mensagens WHERE sessao_id = ? ORDER BY id DESC LIMIT 15) ORDER BY id"
+  ).bind(sessaoId).all().catch(() => ({ results: [] }));
+  const { results: feitas } = await env.DB.prepare(
+    "SELECT detalhe, criado_em FROM eventos WHERE sessao_id = ? AND tipo = 'intervencao_aula' ORDER BY id"
+  ).bind(sessaoId).all().catch(() => ({ results: [] }));
+  const transcricao = (falas || []).map((f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`).join("\n");
+  const linhasChat = (chat || []).map((m) => `[${horaBrasilia(m.recebida_em)}] ${m.autor || "?"}: ${m.texto}${m.resposta ? `\n[${horaBrasilia(m.resposta_em || m.recebida_em)}] ${curso.nome_robo}: ${m.resposta}` : ""}`).join("\n");
+  const pedido =
+    `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
+    `ACOMPANHAMENTO DA AULA. Você ouve a aula pela transcrição automática (pode ter erros de reconhecimento). Ninguém lhe fez uma pergunta: avalie se vale publicar agora, no chat para todos, UMA contribuição curta ligada ao que o professor acabou de falar.\n` +
+    `Tipos que valem: "💡 Curiosidade:" (um fato interessante e verdadeiro do caderno ou da teoria), "🎯 Dica de prova:" (como o ponto costuma cair na prova de certificação, com a pegadinha comum), "📘 No Guia:" (o que o guia oficial diz exatamente sobre o ponto), "🔎 Para aprofundar:" (um recurso do caderno). Também vale esclarecer uma dúvida que alguém disse em voz alta e que ficou sem resposta.\n` +
+    `Regras: publique só quando for claramente útil para o momento; na dúvida, "nada". Nunca responda a uma pergunta que o professor fez à turma, nunca antecipe resposta de atividade, caso ou revelação que o professor ainda vai fazer (siga as instruções do caderno sobre o que não revelar), nunca corrija o professor em público, não repita o que o professor acabou de dizer nem o que você já publicou. Até 350 caracteres, comece com o rótulo do tipo, sem travessão, sem o nome do caderno.\n\n` +
+    `O que você já publicou nesta aula:\n${(feitas || []).map((f) => `- ${f.detalhe}`).join("\n") || "(nada)"}\n\n` +
+    (linhasChat ? `Chat recente:\n${linhasChat}\n\n` : "") +
+    `Transcrição recente da aula:\n${transcricao}\n\nRegistre pela ferramenta "intervir".`;
+  const corpo = {
+    model: curso.modelo || env.MODELO || MODELO_PADRAO,
+    max_tokens: 800,
+    system: [
+      { type: "text", text: instrucoesFixas(curso) },
+      { type: "text", text: `CADERNO DO CURSO\n\n${curso.caderno || "(vazio)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
+    ],
+    messages: [{ role: "user", content: pedido }],
+    tools: [
+      {
+        name: "intervir",
+        description: "Decide se o robô publica agora uma contribuição no chat da aula.",
+        input_schema: {
+          type: "object",
+          properties: { decisao: { type: "string", enum: ["nada", "publicar"] }, texto: { type: "string" }, motivo: { type: "string" } },
+          required: ["decisao"],
+        },
+      },
+    ],
+    tool_choice: { type: "tool", name: "intervir" },
+  };
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify(corpo),
+  });
+  const dados = await resp.json().catch(() => ({}));
+  if (!resp.ok) { await registrarEvento(env, curso.id, sessaoId, "erro_acompanhamento", `${resp.status} ${dados?.error?.message || ""}`.slice(0, 300)); return null; }
+  const e = (dados.content || []).find((b) => b.type === "tool_use")?.input || {};
+  const texto = limparTexto(e.texto || "").slice(0, 600);
+  if (e.decisao !== "publicar" || !texto) return { decisao: "nada" };
+  await env.DB.prepare("UPDATE sessoes SET aula_postou_em = ?, aula_postagens = COALESCE(aula_postagens, 0) + 1 WHERE id = ?").bind(Date.now(), sessaoId).run();
+  await enviarNoChat(env, sessao.bot_id, "everyone", texto).catch(() => {});
+  await registrarEvento(env, curso.id, sessaoId, "intervencao_aula", texto);
+  return { decisao: "publicar", texto };
+}
+
 async function processarMensagem(env, mensagemId) {
   const msg = await env.DB.prepare("SELECT * FROM mensagens WHERE id = ?").bind(mensagemId).first();
   if (!msg) return;
@@ -714,6 +819,23 @@ async function webhookRecall(request, env, ctx) {
     return json({ ok: true });
   }
 
+  if (tipo === "transcript.data") {
+    const d = ev?.data?.data || {};
+    const texto = (d.words || []).map((w) => w.text).join(" ").replace(/\s+([,.!?;:])/g, "$1").trim();
+    if (!texto) return json({ ok: true });
+    const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first();
+    if (!curso) return json({ ok: true });
+    if ((d.participant?.name || "").trim() === curso.nome_robo.trim()) return json({ ok: true });
+    if (sessao.status !== "ao_vivo" && !["encerrada", "erro"].includes(sessao.status)) await atualizarStatusSessao(env, sessao, "in_call_recording", "fala_recebida");
+    const momento = d.words?.[0]?.start_timestamp?.absolute || agora();
+    const chave = await sha256Hex(`${sessao.id}|${d.participant?.id}|${momento}|${texto}`);
+    const ins = await env.DB.prepare("INSERT OR IGNORE INTO aula_falas (sessao_id, autor, anfitriao, texto, recebida_em, chave) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(sessao.id, d.participant?.name || null, d.participant?.is_host ? 1 : 0, texto, agora(), chave)
+      .run();
+    if (ins.meta?.changes && curso.acompanhar_aula) ctx.waitUntil(acompanharAula(env, sessao.id).catch(() => {}));
+    return json({ ok: true });
+  }
+
   if (tipo !== "participant_events.chat_message") return json({ ok: true });
 
   const d = ev?.data?.data || {};
@@ -762,7 +884,7 @@ async function webhookRecall(request, env, ctx) {
 // API do painel
 // ---------------------------------------------------------------------------
 
-const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado", "avatar_animado"];
+const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado", "avatar_animado", "acompanhar_aula"];
 
 function linkZoomValido(link) {
   try {
@@ -908,7 +1030,7 @@ async function api(request, env, ctx, url) {
         if (campo === "zoom_link" && v && !linkZoomValido(v)) return erro("O link precisa ser de uma reunião do Zoom (https://...zoom.us/...).");
         if (campo === "nome_robo") v = String(v || "").trim().slice(0, 100) || curso.nome_robo;
         if (campo === "sigla") v = String(v || "").trim().toUpperCase() || curso.sigla;
-        if (campo === "avisar_professor" || campo === "arquivado" || campo === "apresentar_quem_chega" || campo === "avatar_animado") v = v ? 1 : 0;
+        if (campo === "avisar_professor" || campo === "arquivado" || campo === "apresentar_quem_chega" || campo === "avatar_animado" || campo === "acompanhar_aula") v = v ? 1 : 0;
         mudancas.push(`${campo} = ?`);
         valores.push(v === "" ? null : v);
       }
@@ -1031,11 +1153,11 @@ async function api(request, env, ctx, url) {
 
     // Refaz as entradas agendadas com a câmera atual (animada ou foto): cria a nova primeiro e só depois apaga a antiga.
     if (acao === "/renovar" && metodo === "POST") {
-      const desejado = curso.avatar_animado !== 0 ? "animado" : "foto";
+      const desejado = configRobo(curso);
       const { results: futuras } = await env.DB.prepare("SELECT * FROM sessoes WHERE curso_id = ? AND status = 'agendada' ORDER BY agendada_para").bind(id).all();
       const feitas = [];
       for (const s of futuras || []) {
-        if ((s.avatar || "foto") === desejado) continue;
+        if (configDaSessao(s) === desejado) continue;
         if (Date.parse(s.agendada_para) < Date.now() + 4 * 60000) { feitas.push({ sessao_id: s.id, pulada: "perto demais do horário" }); continue; }
         let novo;
         try {
@@ -1044,10 +1166,10 @@ async function api(request, env, ctx, url) {
           await registrarEvento(env, id, s.id, "erro_ao_agendar", e.message);
           return erro(`A Recall recusou a nova entrada de ${horaBrasilia(s.agendada_para, true)}; a anterior continua valendo. ${e.message}`, 502);
         }
-        await env.DB.prepare("UPDATE sessoes SET bot_id = ?, avatar = ? WHERE id = ?").bind(novo.id, desejado, s.id).run();
+        await env.DB.prepare("UPDATE sessoes SET bot_id = ?, avatar = ?, config_robo = ? WHERE id = ?").bind(novo.id, curso.avatar_animado !== 0 ? "animado" : "foto", desejado, s.id).run();
         if (s.bot_id) await recall(env, `/bot/${s.bot_id}/`, { method: "DELETE" }).catch(() => {});
         await registrarEvento(env, id, s.id, "robo_agendado", `${horaBrasilia(s.agendada_para, true)} · câmera ${desejado} · bot ${novo.id}`);
-        feitas.push({ sessao_id: s.id, bot_id: novo.id, avatar: desejado });
+        feitas.push({ sessao_id: s.id, bot_id: novo.id, avatar: curso.avatar_animado !== 0 ? "animado" : "foto", config: desejado });
       }
       return json({ ok: true, renovadas: feitas });
     }
@@ -1073,9 +1195,9 @@ async function api(request, env, ctx, url) {
         try {
           const bot = await colocarRoboNaReuniao(env, url.origin, curso, link, iso);
           const r = await env.DB.prepare(
-            "INSERT INTO sessoes (curso_id, bot_id, zoom_link, status, agendada_para, inicio, avatar) VALUES (?, ?, ?, 'agendada', ?, ?, ?)"
+            "INSERT INTO sessoes (curso_id, bot_id, zoom_link, status, agendada_para, inicio, avatar, config_robo) VALUES (?, ?, ?, 'agendada', ?, ?, ?, ?)"
           )
-            .bind(id, bot.id, link, iso, iso, curso.avatar_animado !== 0 ? "animado" : "foto")
+            .bind(id, bot.id, link, iso, iso, curso.avatar_animado !== 0 ? "animado" : "foto", configRobo(curso))
             .run();
           await registrarEvento(env, id, r.meta.last_row_id, "robo_agendado", `${horaBrasilia(iso, true)} · bot ${bot.id}`);
           criadas.push({ sessao_id: r.meta.last_row_id, agendada_para: iso, bot_id: bot.id });

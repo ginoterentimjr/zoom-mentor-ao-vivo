@@ -416,11 +416,12 @@ function desenharCabecalhoCurso() {
         <input class="campo" type="datetime-local" id="quando" style="width:auto">
         <button class="btn" id="agendar">Agendar entrada</button>
       </div>
-      ${agendadas.length ? `<ul class="lista-agenda">${agendadas.map((s) => `<li>${selo("agendada")}<b>${esc(fmtAgenda(s.agendada_para))}</b><span class="ajuda" style="margin:0 0 0 8px">${(s.avatar || "foto") === "animado" ? "câmera animada" : "foto parada"}</span><span class="espaco"></span><button class="btn btn-pequeno" data-cancelar="${s.id}">Cancelar</button></li>`).join("")}</ul>` : ""}
+      ${agendadas.length ? `<ul class="lista-agenda">${agendadas.map((s) => `<li>${selo("agendada")}<b>${esc(fmtAgenda(s.agendada_para))}</b><span class="ajuda" style="margin:0 0 0 8px">${(s.avatar || "foto") === "animado" ? "câmera animada" : "foto parada"}${(s.config_robo || "").endsWith("|audio") ? " · acompanha a aula" : ""}</span><span class="espaco"></span><button class="btn btn-pequeno" data-cancelar="${s.id}">Cancelar</button></li>`).join("")}</ul>` : ""}
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px">
         <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="avatar-animado" ${c.avatar_animado !== 0 ? "checked" : ""}> Câmera animada (o mentor pisca, olha e respira)</label>
         <a class="btn btn-pequeno" href="/mentor/agente.html" target="_blank">Ver a animação</a>
-        ${agendadas.some((s) => (s.avatar || "foto") !== (c.avatar_animado !== 0 ? "animado" : "foto")) ? `<button class="btn btn-pequeno btn-principal" id="renovar">Atualizar as entradas agendadas</button>` : ""}
+        <label style="display:flex;gap:8px;align-items:center;cursor:pointer"><input type="checkbox" id="acompanhar-aula" ${c.acompanhar_aula ? "checked" : ""}> Acompanhar a aula pelo áudio (curiosidades e dicas de prova no chat)</label>
+        ${agendadas.some((s) => (s.config_robo || `${s.avatar || "foto"}|chat`) !== `${c.avatar_animado !== 0 ? "animado" : "foto"}|${c.acompanhar_aula ? "audio" : "chat"}`) ? `<button class="btn btn-pequeno btn-principal" id="renovar">Atualizar as entradas agendadas</button>` : ""}
       </div>
     </div>`);
   $("#avatar-animado").onchange = async (ev) => {
@@ -428,6 +429,14 @@ function desenharCabecalhoCurso() {
       await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify({ avatar_animado: ev.target.checked }) });
       const r = await chamar(`/api/cursos/${c.id}/renovar`, { method: "POST" });
       toast(r.renovadas.length ? `Entradas agendadas atualizadas: ${r.renovadas.filter((x) => x.bot_id).length}.` : "Câmera alterada.", 5000);
+      await abrirCurso(c.id);
+    } catch (e) { toast(e.message, 7000); }
+  };
+  $("#acompanhar-aula").onchange = async (ev) => {
+    try {
+      await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify({ acompanhar_aula: ev.target.checked }) });
+      const r = await chamar(`/api/cursos/${c.id}/renovar`, { method: "POST" });
+      toast(`${ev.target.checked ? "Acompanhamento da aula ligado" : "Acompanhamento da aula desligado"}. Entradas agendadas atualizadas: ${r.renovadas.filter((x) => x.bot_id).length}.`, 6000);
       await abrirCurso(c.id);
     } catch (e) { toast(e.message, 7000); }
   };
@@ -769,7 +778,7 @@ function desenharConfig(alvo) {
 
 // Registro de eventos
 function desenharEventos(alvo) {
-  const ROT = { foto_atualizada: "Foto do robô atualizada", curso_excluido: "Curso excluído", foto_removida: "Foto do robô removida", curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião", robo_agendado: "Entrada agendada", agendamento_cancelado: "Agendamento cancelado", erro_ao_agendar: "Erro ao agendar" };
+  const ROT = { foto_atualizada: "Foto do robô atualizada", curso_excluido: "Curso excluído", foto_removida: "Foto do robô removida", curso_criado: "Curso criado", modo_ativo: "Robô ativado", modo_inativo: "Robô desativado", configuracao: "Configuração alterada", caderno_atualizado: "Caderno atualizado", robo_enviado: "Robô enviado à reunião", robo_retirado: "Robô retirado", erro_ao_entrar: "Erro ao entrar", status: "Estado na reunião", robo_agendado: "Entrada agendada", agendamento_cancelado: "Agendamento cancelado", erro_ao_agendar: "Erro ao agendar", intervencao_aula: "Publicou no chat (acompanhando a aula)", erro_acompanhamento: "Erro no acompanhamento da aula" };
   alvo.innerHTML = `<div class="cartao"><ul class="eventos">${estado.eventos.map((e) => `<li><span class="mono">${fmtData(e.criado_em)}</span> · <b>${esc(ROT[e.tipo] || e.tipo)}</b>${e.detalhe ? ` · <span class="ajuda">${esc(e.detalhe)}</span>` : ""}</li>`).join("") || `<li class="vazio">Sem eventos.</li>`}</ul></div>`;
 }
 

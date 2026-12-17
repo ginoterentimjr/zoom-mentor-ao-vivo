@@ -43,6 +43,11 @@ globalThis.fetch = async (url, op = {}) => {
     const txt = JSON.parse(op.body).messages[0].content;
     return new Response(JSON.stringify({ model: "claude-haiku-5-5", content: [{ type: "text", text: /de SP|parab/i.test(txt) ? "SOCIAL" : "ANALISAR" }], usage: { input_tokens: 80, output_tokens: 2 } }), { status: 200 });
   }
+  if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "intervir")) {
+    globalThis.avaliacoesAula = (globalThis.avaliacoesAula || 0) + 1;
+    globalThis.ultimoPedidoAula = JSON.parse(op.body);
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "i1", name: "intervir", input: { decisao: "publicar", texto: "🎯 Dica de prova: o Scrum Master é responsável pela eficácia do Scrum Team — não pela entrega." } }], usage: {} }), { status: 200 });
+  }
   if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "listar_reunioes")) {
     const corpo = JSON.parse(op.body);
     if (corpo.messages.length === 1) return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "b1", name: "buscar_trechos", input: { termos: "proposta BV" } }], usage: {} }), { status: 200 });
@@ -244,6 +249,39 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
   await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { avatar_animado: true } });
   r = await req(`/api/cursos/${cursoId}/renovar`, { method: "POST" });
   assert.equal(r.j.renovadas.filter((x) => x.avatar === "animado").length, 1, "volta para a animação");
+}
+// Acompanhar a aula pelo áudio: transcrição ligada e uma contribuição no chat a cada 3 minutos, no máximo
+{
+  r = await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: true } });
+  assert.equal(r.status, 200);
+  r = await req(`/api/cursos/${cursoId}/renovar`, { method: "POST" });
+  assert.equal(r.j.renovadas.filter((x) => x.config === "animado|audio").length, 1, "entrada agendada passa a acompanhar a aula");
+  r = await req(`/api/cursos/${cursoId}/entrar`, { method: "POST", corpo: {} });
+  const sidAula = r.j.sessao_id;
+  const cria = chamadas.filter((x) => x.url.endsWith("/bot/")).at(-1).corpo;
+  assert.ok(cria.recording_config.transcript?.provider?.elevenlabs_streaming, "transcrição ligada");
+  assert.ok(cria.recording_config.realtime_endpoints[0].events.includes("transcript.data"), "recebe as falas");
+  const fala = async (nome, texto, host, i) => {
+    const ev = { event: "transcript.data", data: { data: { words: texto.split(" ").map((p, j) => ({ text: p, start_timestamp: { relative: j, absolute: new Date(Date.now() + i * 1000 + j).toISOString() } })), participant: { id: host ? 1 : 9, name: nome, is_host: host } }, bot: { id: "bot-123", metadata: {} } } };
+    const corpo = JSON.stringify(ev);
+    await worker.fetch(new Request(base + "/webhook/recall/", { method: "POST", body: corpo, headers: assinar(corpo) }), env, ctx);
+    await Promise.all(pendentes.splice(0));
+  };
+  const antes = globalThis.avaliacoesAula || 0;
+  const frases = ["Vamos falar do papel do Scrum Master.", "Ele não é gerente do time.", "Ele é responsável pela eficácia.", "Alguém já viu isso na prática?", "Eu já vi o SM virar secretário.", "Pois é, isso é comum.", "O guia fala em liderança que serve.", "Vamos ver o próximo ponto."];
+  for (let i = 0; i < frases.length; i++) await fala(i === 4 ? "Ana Souza" : "Gino Terentim", frases[i], i !== 4, i);
+  assert.equal((globalThis.avaliacoesAula || 0) - antes, 1, "avaliou uma vez depois de 8 falas");
+  assert.match(globalThis.ultimoPedidoAula.messages[0].content, /ACOMPANHAMENTO DA AULA/);
+  assert.match(globalThis.ultimoPedidoAula.messages[0].content, /\(professor\)/);
+  const env2 = chamadas.filter((x) => x.url.includes("send_chat_message")).at(-1).corpo;
+  assert.match(env2.message, /Dica de prova/);
+  assert.ok(!/—/.test(env2.message), "sem travessão");
+  for (let i = 0; i < 9; i++) await fala("Gino Terentim", `Mais uma fala ${i}.`, true, 20 + i);
+  assert.equal((globalThis.avaliacoesAula || 0) - antes, 1, "respeita o intervalo");
+  r = await req(`/api/cursos/${cursoId}`);
+  assert.ok(r.j.eventos.some((e) => e.tipo === "intervencao_aula"), "registrado nos eventos");
+  await req(`/api/sessoes/${sidAula}/sair`, { method: "POST" });
+  await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: false } });
 }
 // O relógio de Brasília chega à Claude
 {
