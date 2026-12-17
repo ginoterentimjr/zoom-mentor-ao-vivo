@@ -427,6 +427,15 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   ok(/Tenho uma pergunta/.test(e2.message) && /pode perguntar/.test(e2.message), "aviso de pergunta no chat");
   det = await req(`/api/dante/reunioes/${rid3}`);
   ok(det.j.reuniao.mao_tipo === "pergunta" && /Pergunta do Dante/.test(det.j.intervencoes[0].pergunta), "pergunta registrada");
+  {
+    const antesIA = chamadas.filter((c) => c.url.includes("anthropic")).length;
+    const ev = { event: "transcript.data", data: { data: { words: "Dante, abaixe a mão, por favor.".split(" ").map((p, j) => ({ text: p, start_timestamp: { relative: j, absolute: new Date(Date.now() + 200000 + j).toISOString() } })), participant: { id: 1, name: "Gino Terentim" } }, bot: { id: "bot-123" } } };
+    await worker.fetch(new Request(url3, { method: "POST", body: JSON.stringify(ev), headers: { "content-type": "application/json" } }), env, ctx);
+    await Promise.all(pendentes.splice(0));
+    det = await req(`/api/dante/reunioes/${rid3}`);
+    ok(!det.j.reuniao.mao_ativa, "\"Dante, abaixe a mão\" baixa a mão");
+    ok(chamadas.filter((c) => c.url.includes("anthropic")).length === antesIA, "sem chamada ao modelo para baixar a mão");
+  }
   // Desligado no painel: não avalia
   await req("/api/dante/config", { method: "PUT", corpo: { proativo: "nao" } });
   est = await req("/api/dante/estado");

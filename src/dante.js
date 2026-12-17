@@ -326,6 +326,32 @@ async function buscarDropbox(env, consulta) {
   return linhas.join("\n");
 }
 
+// Documento pedido na reunião: link temporário do Dropbox (4 horas), sem mudar o compartilhamento do arquivo.
+async function enviarDocumento(env, alvo, caminho, para) {
+  const p = String(caminho || "").trim();
+  if (!p.startsWith("/")) return "Informe o caminho completo do arquivo, como veio da busca.";
+  if (caminhoReservado(p)) return "Esse arquivo fica numa pasta reservada e não pode ser enviado na reunião.";
+  const tk = await acessoDropbox(env);
+  if (!tk) return "O Dropbox ainda não está liberado.";
+  const r = await fetch("https://api.dropboxapi.com/2/files/get_temporary_link", {
+    method: "POST",
+    headers: await cabecalhosDropbox(env, tk, { "content-type": "application/json" }),
+    body: JSON.stringify({ path: p }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.link) return `Não consegui gerar o link (${r.status}). Confira o caminho com a busca.`;
+  const nome = d.metadata?.name || p.split("/").pop();
+  const texto = `📎 ${nome}\n${d.link}\n(link válido por 4 horas)`;
+  if (!alvo?.bot_id) return `Link gerado (teste, sem reunião): ${d.link}`;
+  if (para === "gino") {
+    if (!alvo.gino_participante) return `O Gino ainda não foi identificado na reunião; o link fica registrado no painel: ${d.link}`;
+    await enviarNoChat(env, alvo.bot_id, alvo.gino_participante, texto);
+    return `Enviado só para o Gino, no privado: ${nome}.`;
+  }
+  await enviarNoChat(env, alvo.bot_id, "everyone", texto);
+  return `Enviado no chat para todos: ${nome}.`;
+}
+
 // No começo de cada reunião, lê a versão atual dos arquivos do Dante no Dropbox (registro, base, aplicações).
 async function baseViva(env, reuniao, cfg) {
   if (reuniao.base_viva) return reuniao.base_viva;
@@ -393,6 +419,11 @@ Contribuição por iniciativa própria (quando a mensagem pedir uma AVALIAÇÃO)
 - Não repita uma contribuição que você já fez nesta reunião e não interrompa uma decisão que já foi tomada.
 - Registre a avaliação pela ferramenta "contribuir". A ferramenta "responder" é só para os chamados.
 
+Documentos pedidos na reunião ("Dante, manda a proposta", "anexa o cronograma"):
+- Procure com "buscar_dropbox", escolha a versão mais recente e envie com "enviar_documento". Na voz, diga em uma frase qual arquivo enviou; não repita o link no "chat".
+- Para todos, só material que pode circular entre os presentes. Proposta com valores, contrato, financeiro, dados pessoais ou qualquer coisa sigilosa vai só para o Gino ("para": "gino"), a não ser que o próprio Gino peça para enviar a todos.
+- Se houver mais de um arquivo possível, pergunte qual em uma frase, ou envie o mais provável e diga qual foi.
+
 Registre sempre a resposta a um chamado pela ferramenta "responder". Use "buscar_dropbox" antes, se precisar de um documento.`;
 }
 
@@ -448,6 +479,15 @@ const FERRAMENTAS_DANTE = [
     },
   },
   {
+    name: "enviar_documento",
+    description: "Envia no chat da reunião o link de um arquivo do Dropbox (link temporário de 4 horas). Use o caminho completo que veio de buscar_dropbox. 'para': 'todos' ou 'gino' (só no privado dele).",
+    input_schema: {
+      type: "object",
+      properties: { caminho: { type: "string" }, para: { type: "string", enum: ["todos", "gino"] } },
+      required: ["caminho", "para"],
+    },
+  },
+  {
     name: "buscar_dropbox",
     description: "Busca arquivos no Dropbox da empresa pelo nome e pelo conteúdo e devolve os caminhos e o início dos arquivos de texto. A pasta Administrativo fica de fora.",
     input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] },
@@ -472,7 +512,7 @@ async function sistemaDante(env, reuniao) {
 }
 
 // Conversa com o modelo até ele usar a ferramenta final (com até três buscas no Dropbox no caminho).
-async function rodarDante(env, sistema, texto, ferramentaFinal) {
+async function rodarDante(env, sistema, texto, ferramentaFinal, alvo = null) {
   const mensagens = [{ role: "user", content: texto }];
   let tokensEntrada = 0;
   let tokensSaida = 0;
@@ -493,15 +533,17 @@ async function rodarDante(env, sistema, texto, ferramentaFinal) {
     const final = blocos.find((b) => b.type === "tool_use" && b.name === ferramentaFinal);
     if (final) return { entrada: final.input || {}, modelo, tokensEntrada, tokensSaida };
     const buscas = blocos.filter((b) => b.type === "tool_use" && b.name === "buscar_dropbox");
-    if (!buscas.length) {
+    const envios = blocos.filter((b) => b.type === "tool_use" && b.name === "enviar_documento");
+    if (!buscas.length && !envios.length) {
       const solto = blocos.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
       return { entrada: null, texto: solto, modelo, tokensEntrada, tokensSaida };
     }
     mensagens.push({ role: "assistant", content: blocos });
     const resultados = [];
     for (const b of buscas) resultados.push({ type: "tool_result", tool_use_id: b.id, content: await buscarDropbox(env, b.input?.consulta || "") });
+    for (const b of envios) resultados.push({ type: "tool_result", tool_use_id: b.id, content: await enviarDocumento(env, alvo, b.input?.caminho, b.input?.para).catch((e) => `Falhou: ${e.message || e}`) });
     // Outras ferramentas chamadas no mesmo turno recebem um retorno vazio.
-    for (const b of blocos.filter((x) => x.type === "tool_use" && x.name !== "buscar_dropbox")) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
+    for (const b of blocos.filter((x) => x.type === "tool_use" && !["buscar_dropbox", "enviar_documento"].includes(x.name))) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
     mensagens.push({ role: "user", content: resultados });
   }
   return { entrada: null, texto: "", modelo, tokensEntrada, tokensSaida };
@@ -524,7 +566,7 @@ export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
     `Transcrição recente da reunião:\n${conversa || "(nada ainda)"}\n\n` +
     `CHAMADO para você, de ${gatilho.autor || "um participante"}${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}${mao}\n\n` +
     `Responda pela ferramenta "responder".`;
-  const r = await rodarDante(env, sistema, texto, "responder");
+  const r = await rodarDante(env, sistema, texto, "responder", reuniao);
   if (!r.entrada) {
     return { voz: limparTexto(r.texto || "Vou verificar isso e trago a resposta em seguida.").slice(0, 400), chat: "", privado: "", aprendizado: "", modelo: r.modelo, tokensEntrada: r.tokensEntrada, tokensSaida: r.tokensSaida };
   }
@@ -644,6 +686,14 @@ async function atenderChamado(env, reuniaoId, falaId) {
     .bind(reuniaoId, falaId, fala.autor_id, fala.origem)
     .all();
   const pergunta = [fala.texto, ...(depois || []).map((d) => d.texto)].join(" ");
+  // "Dante, abaixe a mão": baixa na hora, sem gastar uma chamada ao modelo.
+  const semAcentoP = pergunta.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (maoAtiva(reuniao) && /\b(abaix|baix)\w*\s+(a\s+)?(sua\s+)?mao\b/.test(semAcentoP) && pergunta.length < 120) {
+    await baixarMao(env, reuniaoId, "mao_baixada");
+    await env.DB.prepare("UPDATE dante_reunioes SET contribuiu_em = ? WHERE id = ?").bind(Date.now(), reuniaoId).run();
+    await env.DB.prepare("INSERT INTO dante_intervencoes (reuniao_id, fala_id, pergunta, status, criada_em) VALUES (?, ?, ?, 'mao_baixada', ?)").bind(reuniaoId, falaId, pergunta, agora()).run();
+    return;
+  }
   const { results: recentes } = await env.DB.prepare(
     "SELECT * FROM (SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id"
   )
