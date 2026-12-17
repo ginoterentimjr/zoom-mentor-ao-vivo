@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3 } from "./dante.js";
 
-const VERSAO = "2.7.0";
+const VERSAO = "2.7.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -704,12 +704,18 @@ async function acompanharAula(env, sessaoId) {
     "SELECT detalhe, criado_em FROM eventos WHERE sessao_id = ? AND tipo = 'intervencao_aula' ORDER BY id"
   ).bind(sessaoId).all().catch(() => ({ results: [] }));
   const transcricao = (falas || []).map((f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`).join("\n");
+  const maosUsadas = (await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status LIKE 'mao%'").bind(sessaoId).first())?.n || 0;
+  const maoAberta = await env.DB.prepare("SELECT id FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' AND criada_em > ?").bind(sessaoId, new Date(Date.now() - 8 * 60000).toISOString()).first();
+  const maosRestantes = maoAberta ? 0 : Math.max(0, 2 - maosUsadas);
   const linhasChat = (chat || []).map((m) => `[${horaBrasilia(m.recebida_em)}] ${m.autor || "?"}: ${m.texto}${m.resposta ? `\n[${horaBrasilia(m.resposta_em || m.recebida_em)}] ${curso.nome_robo}: ${m.resposta}` : ""}`).join("\n");
   const pedido =
     `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
     `ACOMPANHAMENTO DA AULA. Você ouve a aula pela transcrição automática (pode ter erros de reconhecimento). Ninguém lhe fez uma pergunta: avalie se vale publicar agora, no chat para todos, UMA contribuição curta ligada ao que o professor acabou de falar.\n` +
     `Tipos que valem: "💡 Curiosidade:" (um fato interessante e verdadeiro do caderno ou da teoria), "🎯 Dica de prova:" (como o ponto costuma cair na prova de certificação, com a pegadinha comum), "📘 No Guia:" (o que o guia oficial diz exatamente sobre o ponto), "🔎 Para aprofundar:" (um recurso do caderno). Também vale esclarecer uma dúvida que alguém disse em voz alta e que ficou sem resposta.\n` +
     `Regras: publique só quando for claramente útil para o momento; na dúvida, "nada". Nunca responda a uma pergunta que o professor fez à turma, nunca antecipe resposta de atividade, caso ou revelação que o professor ainda vai fazer (siga as instruções do caderno sobre o que não revelar), nunca corrija o professor em público, não repita o que o professor acabou de dizer nem o que você já publicou. Até 350 caracteres, comece com o rótulo do tipo, sem travessão, sem o nome do caderno.\n\n` +
+    (maosRestantes > 0
+      ? `LEVANTAR A MÃO (decisão "levantar_mao"): só para algo BEM importante que mereça ser dito em voz para a turma (uma conexão poderosa, um alerta de prova essencial, um equívoco que a turma está cometendo). Escreva em "texto" o que você vai falar quando o professor lhe der a palavra (20 a 40 segundos, falado, sem listas) e em "tema" o assunto em poucas palavras. Restam ${maosRestantes} nesta aula; o normal é usar no máximo duas por aula, espaçadas.\n\n`
+      : "") +
     `O que você já publicou nesta aula:\n${(feitas || []).map((f) => `- ${f.detalhe}`).join("\n") || "(nada)"}\n\n` +
     (linhasChat ? `Chat recente:\n${linhasChat}\n\n` : "") +
     `Transcrição recente da aula:\n${transcricao}\n\nRegistre pela ferramenta "intervir".`;
@@ -727,7 +733,7 @@ async function acompanharAula(env, sessaoId) {
         description: "Decide se o robô publica agora uma contribuição no chat da aula.",
         input_schema: {
           type: "object",
-          properties: { decisao: { type: "string", enum: ["nada", "publicar"] }, texto: { type: "string" }, motivo: { type: "string" } },
+          properties: { decisao: { type: "string", enum: ["nada", "publicar", "levantar_mao"] }, texto: { type: "string" }, tema: { type: "string" }, motivo: { type: "string" } },
           required: ["decisao"],
         },
       },
@@ -743,6 +749,14 @@ async function acompanharAula(env, sessaoId) {
   if (!resp.ok) { await registrarEvento(env, curso.id, sessaoId, "erro_acompanhamento", `${resp.status} ${dados?.error?.message || ""}`.slice(0, 300)); return null; }
   const e = (dados.content || []).find((b) => b.type === "tool_use")?.input || {};
   const texto = limparTexto(e.texto || "").slice(0, 600);
+  if (e.decisao === "levantar_mao" && texto && maosRestantes > 0) {
+    const tema = limparTexto(e.tema || "").slice(0, 100) || "um ponto importante";
+    await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, voz, status, criada_em) VALUES (?, ?, ?, ?, 'mao', ?)").bind(sessaoId, curso.id, tema, texto, agora()).run();
+    await env.DB.prepare("UPDATE sessoes SET aula_postou_em = ? WHERE id = ?").bind(Date.now(), sessaoId).run();
+    await enviarNoChat(env, sessao.bot_id, "everyone", `✋ ${curso.nome_robo} levantou a mão: tem uma contribuição sobre ${tema}.`).catch(() => {});
+    await registrarEvento(env, curso.id, sessaoId, "mentor_levantou_mao", `${tema}: ${texto}`);
+    return { decisao: "levantar_mao", texto };
+  }
   if (e.decisao !== "publicar" || !texto) return { decisao: "nada" };
   await env.DB.prepare("UPDATE sessoes SET aula_postou_em = ?, aula_postagens = COALESCE(aula_postagens, 0) + 1 WHERE id = ?").bind(Date.now(), sessaoId).run();
   await enviarNoChat(env, sessao.bot_id, "everyone", texto).catch(() => {});
@@ -774,10 +788,12 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
     const pergunta = [fala?.texto, ...(depois || []).map((d) => d.texto)].filter(Boolean).join(" ");
     const { results: falas } = await env.DB.prepare("SELECT * FROM (SELECT * FROM aula_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 900) ORDER BY id").bind(sessaoId).all();
     const transcricao = (falas || []).map((f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`).join("\n").slice(-90000);
+    const mao = await env.DB.prepare("SELECT * FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' AND criada_em > ? ORDER BY id DESC LIMIT 1").bind(sessaoId, new Date(Date.now() - 8 * 60000).toISOString()).first();
     const pedido =
       `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
       `Transcrição automática da aula até agora (pode ter erros de reconhecimento):\n${transcricao}\n\n` +
       `CHAMADO EM VOZ para você, de ${fala?.autor || "o professor"}: ${pergunta}\n\n` +
+      (mao ? `Você está com a mão levantada para falar sobre ${mao.pergunta}. O que você preparou: ${mao.voz}\nSe o professor está lhe dando a palavra ("você levantou a mão", "pode falar"), diga isso agora, atualizado pelo que foi dito desde então.\n\n` : "") +
       `Você foi chamado pelo nome na aula e vai responder EM VOZ, ao vivo, para a turma inteira. Fale como um colega de turma brilhante e simpático: frases curtas, naturais, sem listas, sem emojis, sem markdown, sem travessão, de 20 a 45 segundos (no máximo 110 palavras). ` +
       `Responda exatamente ao que foi pedido (o principal insight, uma pergunta de prova, um desafio para a turma), com base no que você ouviu da aula e no caderno. Pode citar o que alguém disse na aula. Não revele resposta de atividade ou caso que o professor ainda não revelou. Se a menção a "mentor" não foi um chamado para você, deixe "voz" vazia. Registre pela ferramenta "falar".`;
     const resp = await fetch("https://api.anthropic.com/v1/messages", {
@@ -804,6 +820,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
       return;
     }
     await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ? WHERE id = ?").bind(voz, pergunta, intId).run();
+    if (mao) await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
     await registrarEvento(env, curso.id, sessaoId, "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
     const chat = limparTexto(e.chat || "");
     if (chat && sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", chat).catch(() => {});
@@ -826,7 +843,10 @@ async function apiMentorAgente(request, env, url) {
       .bind(cursoId, depois, new Date(Date.now() - 10 * 60000).toISOString())
       .first();
     const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE curso_id = ? AND status = 'pensando'").bind(cursoId).first();
-    return json({ ok: true, fala: it || null, pensando: !!pensando?.n });
+    const limiteMao = new Date(Date.now() - 8 * 60000).toISOString();
+    await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND criada_em <= ?").bind(cursoId, limiteMao).run();
+    const mao = await env.DB.prepare("SELECT pergunta FROM mentor_falas WHERE curso_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
+    return json({ ok: true, fala: it || null, pensando: !!pensando?.n, mao: mao ? { tema: mao.pergunta } : null });
   }
   if (acao === "audio") {
     const it = await env.DB.prepare("SELECT voz FROM mentor_falas WHERE id = ? AND curso_id = ?").bind(Number(partes[4]), cursoId).first();

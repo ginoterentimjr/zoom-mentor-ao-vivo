@@ -13,11 +13,18 @@ canvas{position:absolute;inset:0;width:1280px;height:720px}
 .status i{width:12px;height:12px;border-radius:50%;background:#6FBF73;box-shadow:0 0 12px #6FBF73;animation:pulsa 2.4s ease-in-out infinite}
 @keyframes pulsa{50%{opacity:.35;box-shadow:0 0 4px #6FBF73}}
 #txt{transition:opacity .6s}
+.mao{position:absolute;left:470px;top:92px;z-index:4;display:flex;align-items:center;gap:14px;opacity:0;transform:translateY(30px) scale(.85);transition:opacity .5s,transform .6s cubic-bezier(.2,1.4,.4,1)}
+.mao.ver{opacity:1;transform:none}
+.mao-disco{width:96px;height:96px;border-radius:50%;background:#E5662C;display:grid;place-items:center;box-shadow:0 0 0 8px rgba(229,102,44,.25),0 0 34px rgba(229,102,44,.6);animation:pulsaMao 1.6s ease-in-out infinite}
+.mao-disco svg{width:56px;height:56px;transform-origin:50% 90%;animation:acena 1.6s ease-in-out infinite}
+@keyframes pulsaMao{50%{box-shadow:0 0 0 14px rgba(229,102,44,.12),0 0 46px rgba(229,102,44,.75)}}
+@keyframes acena{0%,100%{transform:rotate(-10deg)}50%{transform:rotate(12deg)}}
 </style>
 </head>
 <body>
 <div id="palco">
   <canvas id="c" width="1280" height="720"></canvas>
+  <div class="mao" id="mao"><div class="mao-disco"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg></div></div>
   <div class="status"><i id="ponto"></i><span id="txt">Acompanhando a aula</span></div>
 </div>
 <audio id="voz" preload="auto"></audio>
@@ -44,6 +51,7 @@ const PELO = "#D2AE7C", PELO_ESCURO = "#B98F5E", TRACO = "#22140D";
 // Voz: quando o professor chama "mentor", o servidor prepara a fala e esta página toca o áudio na reunião.
 const prm = new URLSearchParams(location.search);
 const CURSO = prm.get("c"), TOKEN = prm.get("t");
+let maoLevantada = false;
 let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
 const audio = document.getElementById("voz");
 let analisador = null, dadosAudio = null;
@@ -62,6 +70,8 @@ async function buscarFala(){
   try {
     const r = await fetch(`/api/mentor-agente/${CURSO}/proxima?depois=${ultimaFala}&t=${encodeURIComponent(TOKEN)}`, { cache: "no-store" }).then((x) => x.json());
     pensandoVoz = !!r.pensando;
+    maoLevantada = !!r.mao;
+    document.getElementById("mao").classList.toggle("ver", maoLevantada && !falando && !r.fala);
     if (r.fala){
       ultimaFala = r.fala.id;
       falando = true;
@@ -188,9 +198,9 @@ function quadro(agora){
   x.restore();
 
     const el = document.getElementById("txt"), pt = document.getElementById("ponto");
-  const alvoTxt = falando ? "Falando" : pensandoVoz ? "Pensando na resposta" : null;
+  const alvoTxt = falando ? "Falando" : pensandoVoz ? "Pensando na resposta" : maoLevantada ? "Pedindo a palavra" : null;
   if (alvoTxt && el.textContent !== alvoTxt){ el.textContent = alvoTxt; el.style.opacity = 1; }
-  if (!alvoTxt && (el.textContent === "Falando" || el.textContent === "Pensando na resposta")) el.textContent = "Acompanhando a aula";
+  if (!alvoTxt && ["Falando", "Pensando na resposta", "Pedindo a palavra"].includes(el.textContent)) el.textContent = "Acompanhando a aula";
   pt.style.background = falando ? "#E5662C" : pensandoVoz ? "#C9A24D" : "#6FBF73";
   pt.style.boxShadow = `0 0 12px ${falando ? "#E5662C" : pensandoVoz ? "#C9A24D" : "#6FBF73"}`;
 
