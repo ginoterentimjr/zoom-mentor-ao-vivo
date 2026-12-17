@@ -5,7 +5,7 @@
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 import { apiExterna } from "./reunioes.js";
 
-const VERSAO = "2.3.0";
+const VERSAO = "2.4.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -83,6 +83,8 @@ const MIGRACOES = [
   "ALTER TABLE cursos ADD COLUMN foto_b64 TEXT",
   "ALTER TABLE cursos ADD COLUMN apresentar_quem_chega INTEGER NOT NULL DEFAULT 1",
   "ALTER TABLE sessoes ADD COLUMN agendada_para TEXT",
+  "ALTER TABLE cursos ADD COLUMN avatar_animado INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE sessoes ADD COLUMN avatar TEXT",
 ];
 
 // Estados em que o robô está (ou deve estar) na reunião agora.
@@ -339,8 +341,12 @@ async function colocarRoboNaReuniao(env, origem, curso, zoomLink, entrarEm = nul
   if (curso.apresentar_quem_chega) {
     corpo.chat.on_participant_join = { exclude_host: true, message: limparTexto(mensagemQuemChega(curso)) };
   }
-  // A "foto" do robô: a Recall mostra um JPEG como se fosse a câmera dele.
-  const foto = await fotoDoCurso(env, origem, curso);
+  // A câmera do robô: a página animada (o guepardo pisca, olha e respira) ou, se desligada, a foto parada.
+  if (curso.avatar_animado !== 0) {
+    corpo.variant = { zoom: "web_4_core", google_meet: "web_4_core", microsoft_teams: "web_4_core" };
+    corpo.output_media = { camera: { kind: "webpage", config: { url: `${origem}/mentor/agente.html` } } };
+  }
+  const foto = curso.avatar_animado !== 0 ? null : await fotoDoCurso(env, origem, curso);
   if (foto) {
     const imagem = { kind: "jpeg", b64_data: foto };
     corpo.automatic_video_output = { in_call_recording: imagem, in_call_not_recording: imagem };
@@ -756,7 +762,7 @@ async function webhookRecall(request, env, ctx) {
 // API do painel
 // ---------------------------------------------------------------------------
 
-const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado"];
+const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado", "avatar_animado"];
 
 function linkZoomValido(link) {
   try {
@@ -902,7 +908,7 @@ async function api(request, env, ctx, url) {
         if (campo === "zoom_link" && v && !linkZoomValido(v)) return erro("O link precisa ser de uma reunião do Zoom (https://...zoom.us/...).");
         if (campo === "nome_robo") v = String(v || "").trim().slice(0, 100) || curso.nome_robo;
         if (campo === "sigla") v = String(v || "").trim().toUpperCase() || curso.sigla;
-        if (campo === "avisar_professor" || campo === "arquivado" || campo === "apresentar_quem_chega") v = v ? 1 : 0;
+        if (campo === "avisar_professor" || campo === "arquivado" || campo === "apresentar_quem_chega" || campo === "avatar_animado") v = v ? 1 : 0;
         mudancas.push(`${campo} = ?`);
         valores.push(v === "" ? null : v);
       }
@@ -1023,6 +1029,29 @@ async function api(request, env, ctx, url) {
       return new Response(base64ParaBytes(curso.foto_b64), { headers: { "content-type": "image/jpeg", "cache-control": "no-store" } });
     }
 
+    // Refaz as entradas agendadas com a câmera atual (animada ou foto): cria a nova primeiro e só depois apaga a antiga.
+    if (acao === "/renovar" && metodo === "POST") {
+      const desejado = curso.avatar_animado !== 0 ? "animado" : "foto";
+      const { results: futuras } = await env.DB.prepare("SELECT * FROM sessoes WHERE curso_id = ? AND status = 'agendada' ORDER BY agendada_para").bind(id).all();
+      const feitas = [];
+      for (const s of futuras || []) {
+        if ((s.avatar || "foto") === desejado) continue;
+        if (Date.parse(s.agendada_para) < Date.now() + 4 * 60000) { feitas.push({ sessao_id: s.id, pulada: "perto demais do horário" }); continue; }
+        let novo;
+        try {
+          novo = await colocarRoboNaReuniao(env, url.origin, curso, s.zoom_link, s.agendada_para);
+        } catch (e) {
+          await registrarEvento(env, id, s.id, "erro_ao_agendar", e.message);
+          return erro(`A Recall recusou a nova entrada de ${horaBrasilia(s.agendada_para, true)}; a anterior continua valendo. ${e.message}`, 502);
+        }
+        await env.DB.prepare("UPDATE sessoes SET bot_id = ?, avatar = ? WHERE id = ?").bind(novo.id, desejado, s.id).run();
+        if (s.bot_id) await recall(env, `/bot/${s.bot_id}/`, { method: "DELETE" }).catch(() => {});
+        await registrarEvento(env, id, s.id, "robo_agendado", `${horaBrasilia(s.agendada_para, true)} · câmera ${desejado} · bot ${novo.id}`);
+        feitas.push({ sessao_id: s.id, bot_id: novo.id, avatar: desejado });
+      }
+      return json({ ok: true, renovadas: feitas });
+    }
+
     if (acao === "/agendar" && metodo === "POST") {
       const b = await request.json().catch(() => ({}));
       const link = String(b.zoom_link || curso.zoom_link || "").trim();
@@ -1044,9 +1073,9 @@ async function api(request, env, ctx, url) {
         try {
           const bot = await colocarRoboNaReuniao(env, url.origin, curso, link, iso);
           const r = await env.DB.prepare(
-            "INSERT INTO sessoes (curso_id, bot_id, zoom_link, status, agendada_para, inicio) VALUES (?, ?, ?, 'agendada', ?, ?)"
+            "INSERT INTO sessoes (curso_id, bot_id, zoom_link, status, agendada_para, inicio, avatar) VALUES (?, ?, ?, 'agendada', ?, ?, ?)"
           )
-            .bind(id, bot.id, link, iso, iso)
+            .bind(id, bot.id, link, iso, iso, curso.avatar_animado !== 0 ? "animado" : "foto")
             .run();
           await registrarEvento(env, id, r.meta.last_row_id, "robo_agendado", `${horaBrasilia(iso, true)} · bot ${bot.id}`);
           criadas.push({ sessao_id: r.meta.last_row_id, agendada_para: iso, bot_id: bot.id });

@@ -120,7 +120,10 @@ r = await req(`/api/cursos/${cursoId}/entrar`, { method: "POST", corpo: {} });
 assert.equal(r.status, 200, JSON.stringify(r.j)); const sessaoId = r.j.sessao_id;
 {
   const c = chamadas.find((x) => x.url.endsWith("/bot/")).corpo;
-  assert.equal(c.automatic_video_output.in_call_recording.b64_data, "/9j/4AAQSkZJRg==");
+  assert.equal(c.output_media.camera.kind, "webpage");
+  assert.ok(c.output_media.camera.config.url.endsWith("/mentor/agente.html"));
+  assert.equal(c.variant.zoom, "web_4_core");
+  assert.equal(c.automatic_video_output, undefined);
   assert.ok(c.chat.on_participant_join.exclude_host);
   assert.match(c.chat.on_bot_join.message, /Mentor Gino, assistente/);
 }
@@ -214,7 +217,7 @@ assert.equal(r.status, 200, JSON.stringify(r.j)); assert.equal(r.j.agendadas.len
   const criacoes = chamadas.filter((x) => x.url.endsWith("/bot/")).slice(-2);
   assert.equal(criacoes[0].corpo.join_at, t1);
   assert.equal(criacoes[0].corpo.automatic_leave.recording_permission_denied_timeout, 14400);
-  assert.ok(criacoes[0].corpo.automatic_video_output, "foto padrão vai junto");
+  assert.ok(criacoes[0].corpo.output_media, "câmera animada vai junto");
 }
 r = await req(`/api/cursos/${cursoId}/agendar`, { method: "POST", corpo: { horario: t1 } });
 assert.equal(r.j.agendadas[0].repetida, true, "o mesmo horário não duplica");
@@ -225,6 +228,22 @@ r = await req("/api/cursos"); assert.equal(r.j.cursos[0].proxima_entrada, t1);
 r = await req(`/api/sessoes/${ags[0].id}/cancelar`, { method: "POST" });
 assert.equal(r.status, 200);
 assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
+// Trocar a câmera e renovar as entradas agendadas: cria a nova antes de apagar a antiga
+{
+  r = await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { avatar_animado: false } });
+  assert.equal(r.status, 200);
+  const antes = chamadas.length;
+  r = await req(`/api/cursos/${cursoId}/renovar`, { method: "POST" });
+  assert.equal(r.j.renovadas.filter((x) => x.bot_id).length, 1, "uma entrada renovada");
+  const novas = chamadas.slice(antes);
+  const iCria = novas.findIndex((x) => x.url.endsWith("/bot/") && x.metodo !== "DELETE");
+  assert.ok(iCria >= 0 && novas[iCria].corpo.automatic_video_output && !novas[iCria].corpo.output_media, "volta para a foto");
+  r = await req(`/api/cursos/${cursoId}/renovar`, { method: "POST" });
+  assert.equal(r.j.renovadas.length, 0, "nada a renovar de novo");
+  await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { avatar_animado: true } });
+  r = await req(`/api/cursos/${cursoId}/renovar`, { method: "POST" });
+  assert.equal(r.j.renovadas.filter((x) => x.avatar === "animado").length, 1, "volta para a animação");
+}
 // O relógio de Brasília chega à Claude
 {
   const pedidoClaude = chamadas.filter((x) => x.url.includes("anthropic")).at(-1).corpo;

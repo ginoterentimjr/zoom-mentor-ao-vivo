@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self';">
+<title>Mentor Gino (IA)</title>
+<style>
+@font-face{font-family:Poppins;src:url(/dante/assets/fonts/Poppins-Medium.ttf) format("truetype");font-weight:500}
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#1B1512}
+#palco{position:absolute;left:50%;top:50%;width:1280px;height:720px;transform-origin:0 0}
+canvas{position:absolute;inset:0;width:1280px;height:720px}
+.status{position:absolute;left:642px;top:494px;display:flex;align-items:center;gap:12px;font:500 21px/1 Poppins,Helvetica,Arial,sans-serif;color:#E8DED4;letter-spacing:.02em}
+.status i{width:12px;height:12px;border-radius:50%;background:#6FBF73;box-shadow:0 0 12px #6FBF73;animation:pulsa 2.4s ease-in-out infinite}
+@keyframes pulsa{50%{opacity:.35;box-shadow:0 0 4px #6FBF73}}
+#txt{transition:opacity .6s}
+</style>
+</head>
+<body>
+<div id="palco">
+  <canvas id="c" width="1280" height="720"></canvas>
+  <div class="status"><i></i><span id="txt">Acompanhando a aula</span></div>
+</div>
+<script>
+// Encaixa o palco de 1280 x 720 na janela (a Recall usa 1280 x 720).
+const palco = document.getElementById("palco");
+function encaixar(){ const s = Math.min(innerWidth/1280, innerHeight/720); palco.style.transform = `translate(${-640*s}px, ${-360*s}px) scale(${s})`; }
+addEventListener("resize", encaixar); encaixar();
+
+const c = document.getElementById("c"), x = c.getContext("2d");
+const img = new Image();
+img.src = "/mentor-gino.jpg";
+
+// Geometria medida na ilustração (pixels da imagem de 1280 x 720).
+const CIRC = { x: 330, y: 358, r: 226 };        // conteúdo dentro do anel
+const ANEL = { x: 330, y: 358, r: 240 };        // linha do anel laranja
+const OLHOS = [
+  { cx: 296, cy: 249.6, rx: 16.9, ry: 12.9, ix: 300, iy: 250 },
+  { cx: 362, cy: 249.6, rx: 16.9, ry: 12.9, ix: 358.5, iy: 250 },
+];
+const CRISTAL = { x: 514, y: 232 };
+const PELO = "#D2AE7C", PELO_ESCURO = "#B98F5E", TRACO = "#22140D";
+
+// Estado da animação
+let olhar = { x: 0, y: 0 }, alvo = { x: 0, y: 0 }, proximoOlhar = 0;
+let piscada = -1, proximaPiscada = performance.now() + 1800, piscadaDupla = false;
+let inclinacao = 0, alvoInclinacao = 0, proximaInclinacao = 4000;
+const particulas = Array.from({ length: 26 }, () => ({ x: 600 + Math.random() * 680, y: Math.random() * 720, v: 4 + Math.random() * 10, r: .6 + Math.random() * 1.6, f: Math.random() * 6.28 }));
+
+const POSES = [[0, 0], [0, 0], [-4, .6], [4, .6], [-3, 2.4], [2.5, 2.6], [0, 2.8], [-4.2, -1], [3.8, -.8]];
+
+function elipse(o){ x.beginPath(); x.ellipse(o.cx, o.cy, o.rx, o.ry, 0, 0, Math.PI * 2); }
+
+function desenharOlho(o, fech){
+  x.save();
+  elipse(o); x.clip();
+  // esclera
+  const g = x.createLinearGradient(0, o.cy - o.ry, 0, o.cy + o.ry);
+  g.addColorStop(0, "#D9C3BC"); g.addColorStop(.35, "#EFE0DA"); g.addColorStop(1, "#F2E6E1");
+  x.fillStyle = g; x.fillRect(o.cx - o.rx - 2, o.cy - o.ry - 2, o.rx * 2 + 4, o.ry * 2 + 4);
+  // íris e brilho
+  const ix = o.ix + olhar.x, iy = o.iy + olhar.y;
+  const gi = x.createRadialGradient(ix - 2, iy - 2, 1, ix, iy, 9.6);
+  gi.addColorStop(0, "#3A2A22"); gi.addColorStop(.6, "#1E1410"); gi.addColorStop(1, "#0E0907");
+  x.fillStyle = gi; x.beginPath(); x.arc(ix, iy, 9.6, 0, Math.PI * 2); x.fill();
+  x.fillStyle = "rgba(255,255,255,.95)"; x.beginPath(); x.arc(ix - 3.3, iy - 3.5, 3.1, 0, Math.PI * 2); x.fill();
+  x.fillStyle = "rgba(255,255,255,.5)"; x.beginPath(); x.arc(ix + 3.2, iy + 3, 1.2, 0, Math.PI * 2); x.fill();
+  // sombra da pálpebra superior
+  x.fillStyle = "rgba(60,30,15,.18)"; x.fillRect(o.cx - o.rx, o.cy - o.ry, o.rx * 2, 3);
+  // pálpebra descendo
+  if (fech > 0){
+    const topo = o.cy - o.ry - 2, base = o.cy - o.ry + (o.ry * 2 + 3) * fech;
+    const gp = x.createLinearGradient(0, topo, 0, base);
+    gp.addColorStop(0, PELO_ESCURO); gp.addColorStop(1, PELO);
+    x.fillStyle = gp;
+    x.beginPath(); x.moveTo(o.cx - o.rx - 3, topo); x.lineTo(o.cx + o.rx + 3, topo);
+    x.lineTo(o.cx + o.rx + 3, base - 3); x.quadraticCurveTo(o.cx, base + 4 * fech, o.cx - o.rx - 3, base - 3); x.closePath(); x.fill();
+    x.strokeStyle = TRACO; x.lineWidth = 2.4; x.lineCap = "round";
+    x.beginPath(); x.moveTo(o.cx - o.rx, base - 3); x.quadraticCurveTo(o.cx, base + 4 * fech, o.cx + o.rx, base - 3); x.stroke();
+  }
+  x.restore();
+}
+
+function quadro(agora){
+  const t = agora / 1000;
+  if (!img.complete || !img.naturalWidth){ requestAnimationFrame(quadro); return; }
+
+  // Decisões de comportamento
+  if (agora > proximoOlhar){
+    const p = POSES[Math.floor(Math.random() * POSES.length)];
+    alvo = { x: p[0], y: p[1] };
+    proximoOlhar = agora + 1400 + Math.random() * 3600;
+  }
+  olhar.x += (alvo.x - olhar.x) * .12; olhar.y += (alvo.y - olhar.y) * .12;
+  if (piscada < 0 && agora > proximaPiscada){ piscada = agora; }
+  let fech = 0;
+  if (piscada >= 0){
+    const d = agora - piscada, dur = 190;
+    fech = d < dur / 2 ? d / (dur / 2) : Math.max(0, 1 - (d - dur / 2) / (dur / 2));
+    if (d > dur){
+      piscada = -1;
+      if (!piscadaDupla && Math.random() < .22){ piscadaDupla = true; proximaPiscada = agora + 140; }
+      else { piscadaDupla = false; proximaPiscada = agora + 2600 + Math.random() * 4200; }
+    }
+  }
+  if (agora > proximaInclinacao){ alvoInclinacao = (Math.random() - .5) * 1.4; proximaInclinacao = agora + 3500 + Math.random() * 5000; }
+  inclinacao += (alvoInclinacao - inclinacao) * .02;
+
+  // Fundo: a ilustração inteira (texto, anel e logotipo ficam parados)
+  x.clearRect(0, 0, 1280, 720);
+  x.drawImage(img, 0, 0, 1280, 720);
+
+  // Partículas douradas no fundo escuro
+  for (const p of particulas){
+    p.y -= p.v / 60; if (p.y < -5){ p.y = 725; p.x = 600 + Math.random() * 680; }
+    const a = .18 + .18 * Math.sin(t * 1.4 + p.f);
+    x.fillStyle = `rgba(201,162,77,${a})`; x.beginPath(); x.arc(p.x + Math.sin(t * .6 + p.f) * 6, p.y, p.r, 0, 6.283); x.fill();
+  }
+
+  // Personagem: respiração e leve inclinação, dentro do anel
+  const resp = Math.sin(t * 2 * Math.PI / 4.2);
+  x.save();
+  x.beginPath(); x.arc(CIRC.x, CIRC.y, CIRC.r, 0, Math.PI * 2); x.clip();
+  x.translate(CIRC.x, CIRC.y + 200);
+  x.rotate(inclinacao * Math.PI / 180);
+  x.scale(1 + .0065 * resp, 1 + .0085 * resp);
+  x.translate(-CIRC.x, -(CIRC.y + 200) - 1.6 * resp);
+  x.drawImage(img, 0, 0, 1280, 720);
+  for (const o of OLHOS) desenharOlho(o, fech);
+  // brilho do cristal do cajado
+  const pulso = .35 + .3 * (Math.sin(t * 2.1) * .5 + .5);
+  x.globalCompositeOperation = "lighter";
+  const gc = x.createRadialGradient(CRISTAL.x, CRISTAL.y, 2, CRISTAL.x, CRISTAL.y, 46);
+  gc.addColorStop(0, `rgba(190,140,255,${pulso})`); gc.addColorStop(.5, `rgba(140,90,240,${pulso * .35})`); gc.addColorStop(1, "rgba(120,70,220,0)");
+  x.fillStyle = gc; x.beginPath(); x.arc(CRISTAL.x, CRISTAL.y, 46, 0, 6.283); x.fill();
+  x.restore();
+
+  // Luz que corre pelo anel
+  x.save();
+  x.globalCompositeOperation = "lighter";
+  const ang = t * .55;
+  for (let i = 0; i < 18; i++){
+    const a0 = ang + i * .035;
+    x.strokeStyle = `rgba(255,214,170,${.22 * (1 - i / 18)})`;
+    x.lineWidth = 10; x.lineCap = "round";
+    x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, a0, a0 + .04); x.stroke();
+  }
+  x.restore();
+
+  requestAnimationFrame(quadro);
+}
+requestAnimationFrame(quadro);
+
+// Status discreto, alternando de vez em quando
+const frases = ["Acompanhando a aula", "Acompanhando a aula", "De olho no chat", "Acompanhando a aula", "Pronto para as dúvidas"];
+let iFrase = 0;
+setInterval(() => {
+  const el = document.getElementById("txt");
+  el.style.opacity = 0;
+  setTimeout(() => { iFrase = (iFrase + 1) % frases.length; el.textContent = frases[iFrase]; el.style.opacity = 1; }, 600);
+}, 14000);
+</script>
+</body>
+</html>
