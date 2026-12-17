@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.5";
+const VERSAO = "2.7.6";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -749,7 +749,7 @@ async function acompanharAula(env, sessaoId) {
         },
       },
     ],
-    tool_choice: { type: "tool", name: "intervir" },
+    tool_choice: { type: "auto" },
   };
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -832,12 +832,13 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
         ],
         messages: [{ role: "user", content: pedido }],
         tools: [{ name: "falar", description: "O que o mentor fala em voz para a turma.", input_schema: { type: "object", properties: { voz: { type: "string" }, chat: { type: "string", description: "Opcional: um complemento curto escrito no chat." }, privado: { type: "string", description: "Opcional: só para o professor, no reservado (ressalva, correção ou alerta que não pode ser dito em público)." } }, required: ["voz"] } }],
-        tool_choice: { type: "tool", name: "falar" },
+        tool_choice: { type: "auto" },
       }),
     });
     const dados = await resp.json().catch(() => ({}));
     if (!resp.ok) throw new Error(`${resp.status} ${dados?.error?.message || ""}`);
-    const e = (dados.content || []).find((b) => b.type === "tool_use")?.input || {};
+    const e = (dados.content || []).find((b) => b.type === "tool_use")?.input
+      || { voz: (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join(" ") };
     const voz = limparTexto(e.voz || "").replace(/[*_#]/g, "").slice(0, 1200);
     if (!voz) {
       await env.DB.prepare("UPDATE mentor_falas SET status = 'sem_voz', pergunta = ? WHERE id = ?").bind(pergunta, intId).run();
