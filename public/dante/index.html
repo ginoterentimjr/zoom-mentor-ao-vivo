@@ -113,6 +113,13 @@ textarea.campo{resize:vertical;min-height:110px;font-size:13px;line-height:1.5}
 .hora-f{font-size:11px;color:var(--fraco);margin-right:6px}
 .interv{background:#fff;border:1px solid var(--filete);border-radius:12px;padding:12px 14px;margin-bottom:10px}
 .interv .p{color:var(--suave);font-size:12px}
+.interv.propria{border-left:4px solid var(--laranja)}
+.faixa-mao{display:flex;align-items:center;gap:14px;background:var(--creme-forte);border:1px solid #F1C9AE;border-left:5px solid var(--laranja);border-radius:12px;padding:12px 16px;margin-bottom:18px}
+.faixa-mao b{color:var(--tinta)}
+.faixa-mao small{display:block;color:var(--corpo);font-size:13px}
+.mao-ic{font-size:28px}
+.alternar{display:flex;align-items:center;gap:10px;margin-top:12px;font-size:14px;color:var(--tinta);cursor:pointer}
+.alternar input{width:18px;height:18px;accent-color:var(--laranja)}
 .interv .v{margin-top:6px;color:var(--tinta);font-weight:500}
 .interv .c,.interv .pv{margin-top:8px;font-size:13px;padding:8px 10px;border-radius:8px}
 .interv .c{background:#EEF4F4;color:#24494B}
@@ -136,7 +143,7 @@ textarea.campo{resize:vertical;min-height:110px;font-size:13px;line-height:1.5}
     <div>
       <div class="sobrancelha">Operações · Inteligência artificial</div>
       <h1>Dante nas <em>reuniões</em></h1>
-      <p class="lede">O Dante entra na reunião, ouve a conversa, responde quando alguém diz "Dante" e escreve a ata. Só o que você aprova vira aprendizado.</p>
+      <p class="lede">O Dante entra na reunião, ouve a conversa, responde quando alguém diz "Dante", levanta a mão quando tem algo a acrescentar e escreve a ata. Só o que você aprova vira aprendizado.</p>
       <div class="chips" id="chips"></div>
     </div>
   </div>
@@ -171,6 +178,7 @@ function plataforma(link) {
   return "";
 }
 let relogio = null;
+const ROTULO_STATUS = { pensando: "pensando", pronta: "vai falar", falada: "falou", sem_voz: "respondeu por escrito", erro: "erro", mao_levantada: "mão levantada", mao_atendida: "deram a palavra", mao_baixada: "mão baixada", mao_expirada: "mão baixada (tempo)", nota_no_chat: "nota no chat" };
 const estado = { dados: null, aba: "agenda" };
 
 function desenharChips(d) {
@@ -296,6 +304,9 @@ async function inicio() {
             <label class="rotulo">Seu nome nas reuniões</label><input class="campo" id="b-gino" value="${esc(c.gino_nome)}">
             <p class="ajuda">Para o Dante saber para quem mandar os recados privados.</p>
             <label class="rotulo">ID da voz (ElevenLabs)</label><input class="campo" id="b-voz" value="${esc(c.voz_id)}">
+            <label class="rotulo">Iniciativa própria</label>
+            <label class="alternar"><input type="checkbox" id="b-proativo" ${c.proativo !== "nao" ? "checked" : ""}> Levantar a mão ou escrever no chat quando tiver algo a acrescentar</label>
+            <p class="ajuda">A cada minuto de conversa, ele avalia se tem um fato, uma pendência ou um documento que muda a discussão. Sem isso, fala só quando chamado.</p>
             <label class="rotulo">Mensagem de entrada no chat</label><textarea class="campo" id="b-apres" style="min-height:86px;font-size:14px" placeholder="${esc(d.apresentacao_padrao)}">${esc(c.apresentacao)}</textarea>
             <div class="linha-acoes"><span class="espaco"></span><button class="btn btn-tinta" id="b-salvar">Salvar</button></div>
           </div>
@@ -303,7 +314,7 @@ async function inicio() {
       </div>`;
     $("#b-arq").onchange = async (ev) => { const ta = $("#b-base"); for (const f of ev.target.files) { const t = await f.text(); ta.value += `${ta.value ? "\n\n" : ""}${t}`; } toast("Arquivo acrescentado. Confira e clique em Salvar."); };
     $("#b-salvar").onclick = async () => {
-      const corpo = { base: $("#b-base").value, base_arquivos: $("#b-arquivos").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value };
+      const corpo = { base: $("#b-base").value, base_arquivos: $("#b-arquivos").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value, proativo: $("#b-proativo").checked ? "sim" : "nao" };
       const ics = $("#b-ics").value.trim(); if (ics) corpo.agenda_ics = ics;
       await chamar("/api/dante/config", { method: "PUT", body: JSON.stringify(corpo) }); toast("Salvo."); inicio();
     };
@@ -362,13 +373,15 @@ async function paginaReuniao(id) {
       ${r.status === "encerrada" ? `<button class="btn btn-tinta" id="ata">${r.ata ? "Refazer a ata" : "Gerar a ata"}</button>` : ""}
     </div>
     ${r.erro ? `<div class="aviso">${esc(r.erro)}</div>` : ""}
+    ${r.mao_ativa ? `<div class="faixa-mao"><span class="mao-ic">✋</span><div style="flex:1"><b>O Dante pediu a palavra</b><small>${esc(r.mao_tema || "")}. Para ele falar, alguém diz "Dante, pode falar".</small></div><button class="btn btn-pequeno" id="baixar">Baixar a mão</button></div>` : ""}
     <div class="grade">
       <section class="cartao"><div class="sobrancelha">01 · Transcrição</div><h2>A conversa <em>ao vivo</em></h2>
         <div class="transcricao" id="transc" style="margin-top:12px">${d.falas.map((f) => `<div class="f ${/\bdant/i.test(f.texto) ? "chamado" : ""}"><span class="hora-f">${fmtHora(f.recebida_em)}</span><b>${esc(f.autor || "?")}</b>${f.origem === "chat" ? " <span class=\"hora-f\">(chat)</span>" : ""}: ${esc(f.texto)}</div>`).join("") || `<p class="vazio">Nada transcrito ainda.</p>`}</div>
       </section>
       <section>
         <div class="cartao"><div class="sobrancelha">02 · Intervenções</div><h2>O que o Dante <em>disse</em></h2>
-          <div style="margin-top:12px">${d.intervencoes.map((i) => `<div class="interv"><div class="p">${fmtHora(i.criada_em)} · ${esc(i.pergunta)} · <b>${esc(i.status)}</b></div>
+          ${d.avaliacoes_sem_contribuicao ? `<p class="ajuda">${d.avaliacoes_sem_contribuicao} avaliações sem nada a acrescentar.</p>` : ""}
+          <div style="margin-top:12px">${d.intervencoes.map((i) => `<div class="interv ${/^mao/.test(i.status) || i.status === "nota_no_chat" ? "propria" : ""}"><div class="p">${fmtHora(i.criada_em)} · ${esc(i.pergunta)} · <b>${esc(ROTULO_STATUS[i.status] || i.status)}</b></div>
             ${i.voz ? `<div class="v">${esc(i.voz)}</div>` : ""}${i.chat ? `<div class="c"><span class="rot">No chat</span>${esc(i.chat)}</div>` : ""}${i.privado ? `<div class="pv"><span class="rot">Só para você</span>${esc(i.privado)}</div>` : ""}${i.erro ? `<div class="pv">${esc(i.erro)}</div>` : ""}</div>`).join("") || `<p class="vazio">Ainda não foi chamado.</p>`}</div>
           <label class="rotulo">Testar nesta reunião (sem falar)</label>
           <div style="display:flex;gap:8px"><input class="campo" id="teste" placeholder="Dante, qual é a próxima entrega?"><button class="btn btn-laranja" id="testar">Testar</button></div>
@@ -381,6 +394,7 @@ async function paginaReuniao(id) {
       </section>
     </div>`;
   const tr = $("#transc"); if (tr) tr.scrollTop = noFim ? tr.scrollHeight : rolagem;
+  $("#baixar") && ($("#baixar").onclick = async () => { await chamar(`/api/dante/reunioes/${id}/baixar_mao`, { method: "POST" }); paginaReuniao(id); });
   $("#sair") && ($("#sair").onclick = async () => { await chamar(`/api/dante/reunioes/${id}/sair`, { method: "POST" }); paginaReuniao(id); });
   $("#ata") && ($("#ata").onclick = async (ev) => { ev.target.disabled = true; ev.target.textContent = "Escrevendo a ata..."; try { await chamar(`/api/dante/reunioes/${id}/ata`, { method: "POST" }); } catch (e) { toast(e.message, 5000); } paginaReuniao(id); });
   $("#salvar-dossie").onclick = async () => { await chamar(`/api/dante/reunioes/${id}`, { method: "PATCH", body: JSON.stringify({ dossie: $("#dossie").value }) }); toast("Dossiê salvo."); };

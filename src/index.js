@@ -4,7 +4,7 @@
 
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 
-const VERSAO = "2.1.0";
+const VERSAO = "2.2.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -100,7 +100,7 @@ async function garantirEsquema(env) {
   if (esquemaPronto) return;
   await env.DB.batch([...ESQUEMA, ...ESQUEMA_DANTE].map((sql) => env.DB.prepare(sql)));
   // Colunas acrescentadas depois da primeira versão.
-  for (const sql of MIGRACOES) {
+  for (const sql of [...MIGRACOES, ...MIGRACOES_DANTE]) {
     try {
       await env.DB.prepare(sql).run();
     } catch (e) {

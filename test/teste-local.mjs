@@ -43,6 +43,10 @@ globalThis.fetch = async (url, op = {}) => {
     const txt = JSON.parse(op.body).messages[0].content;
     return new Response(JSON.stringify({ model: "claude-haiku-5-5", content: [{ type: "text", text: /de SP|parab/i.test(txt) ? "SOCIAL" : "ANALISAR" }], usage: { input_tokens: 80, output_tokens: 2 } }), { status: 200 });
   }
+  if (String(url).includes("api.anthropic.com") && /AVALIAÇÃO/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
+    globalThis.avaliacoesDante = (globalThis.avaliacoesDante || 0) + 1;
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "c1", name: "contribuir", input: globalThis.proximaContribuicao || { modo: "nada" } }], usage: { input_tokens: 50, output_tokens: 10, cache_read_input_tokens: 500 } }), { status: 200 });
+  }
   if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "responder")) {
     globalThis.chamadasDante = (globalThis.chamadasDante || 0) + 1;
     return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "d1", name: "responder", input: { voz: "A proposta do BV sai na sexta — com o cronograma revisado.", chat: "Arquivo: Proposta_BV_v3.pdf", privado: "Atenção: o cliente pediu desconto ontem.", aprendizado: "A Thais cuida da agenda comercial." } }], usage: { input_tokens: 50, output_tokens: 20, cache_read_input_tokens: 500 } }), { status: 200 });
@@ -308,7 +312,7 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   ok(det.j.falas.length === 3, "três falas (sem a do próprio Dante): " + det.j.falas.length);
   ok(det.j.reuniao.gino_participante === "1", "identificou o Gino");
   const it = det.j.intervencoes[0];
-  ok(it.status === "pronta" && !/—/.test(it.voz), "intervenção pronta e sem travessão");
+  ok(it.status === "pronta" && !/—/.test(it.voz), "intervenção pronta e sem travessão: " + JSON.stringify(it));
   const envios = chamadas.filter((c) => c.url.includes("send_chat_message"));
   ok(envios.some((c) => c.corpo.to === "everyone" && /Proposta_BV/.test(c.corpo.message)), "chat para todos");
   ok(envios.some((c) => c.corpo.to === "1" && /desconto/.test(c.corpo.message)), "privado para o Gino");
@@ -338,5 +342,50 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   det = await req(`/api/dante/reunioes/${rid}`);
   ok(det.j.reuniao.status === "encerrada" && /Resumo/.test(det.j.reuniao.ata || ""), "ata gerada ao sair");
   ok(!("token" in det.j.reuniao), "token não vaza para o painel");
-  console.log("Dante ok.");
+
+  // Iniciativa própria: mão levantada
+  x = await req("/api/dante/reunioes", { method: "POST", corpo: { titulo: "Mão", link: "https://meet.google.com/abc-defg-hij" } });
+  const rid2 = x.j.id;
+  const criar2 = chamadas.filter((c) => c.url.endsWith("/bot/")).at(-1).corpo;
+  const url2 = criar2.recording_config.realtime_endpoints[0].url;
+  const tk2 = new URL(url2).searchParams.get("t");
+  let seq = 0;
+  const fala2 = async (nome, pid, texto) => {
+    seq++;
+    const ev = { event: "transcript.data", data: { data: { words: texto.split(" ").map((p, i) => ({ text: p, start_timestamp: { relative: i, absolute: new Date(Date.now() + seq * 1000 + i).toISOString() } })), participant: { id: pid, name: nome } }, bot: { id: "bot-123" } } };
+    await worker.fetch(new Request(url2, { method: "POST", body: JSON.stringify(ev), headers: { "content-type": "application/json" } }), env, ctx);
+    await Promise.all(pendentes.splice(0));
+  };
+  globalThis.proximaContribuicao = { modo: "mao", tema: "o prazo da proposta da Câmara", voz: "A proposta da Câmara vence na sexta, e a versão seis já está pronta." };
+  const av0 = globalThis.avaliacoesDante || 0;
+  await fala2("Gino Terentim", 1, "Vamos falar da Câmara.");
+  await fala2("Thais Massini", 2, "Ainda falta revisar.");
+  await fala2("Gino Terentim", 1, "Quando precisamos enviar?");
+  ok((globalThis.avaliacoesDante || 0) === av0, "não avalia com pouca conversa");
+  await fala2("Thais Massini", 2, "Não lembro o prazo.");
+  ok((globalThis.avaliacoesDante || 0) === av0 + 1, "avaliou uma vez");
+  await fala2("Gino Terentim", 1, "Vamos verificar.");
+  ok((globalThis.avaliacoesDante || 0) === av0 + 1, "não avalia de novo antes de um minuto");
+  let e2 = chamadas.filter((c) => c.url.includes("send_chat_message")).at(-1).corpo;
+  ok(/✋/.test(e2.message) && /Câmara/.test(e2.message), "sinal de mão no chat");
+  a = await req(`/api/dante-agente/${rid2}/proxima?depois=0&t=${encodeURIComponent(tk2)}`);
+  ok(a.j.mao && /Câmara/.test(a.j.mao.tema) && !a.j.intervencao, "avatar mostra a mão sem falar");
+  det = await req(`/api/dante/reunioes/${rid2}`);
+  ok(det.j.reuniao.mao_ativa && det.j.intervencoes[0].status === "mao_levantada", "painel vê a mão");
+  const corpoAntes = chamadas.filter((c) => c.url.includes("anthropic")).length;
+  await fala2("Gino Terentim", 1, "Dante, pode falar.");
+  const pedido = chamadas.filter((c) => c.url.includes("anthropic")).slice(corpoAntes).map((c) => JSON.stringify(c.corpo)).join(" ");
+  ok(/mão levantada/.test(pedido) && /versão seis/.test(pedido), "o chamado leva a contribuição preparada");
+  det = await req(`/api/dante/reunioes/${rid2}`);
+  ok(!det.j.reuniao.mao_ativa && det.j.intervencoes.some((i) => i.status === "mao_atendida"), "mão baixada depois de falar");
+  a = await req(`/api/dante-agente/${rid2}/proxima?depois=0&t=${encodeURIComponent(tk2)}`);
+  ok(!a.j.mao && a.j.intervencao, "avatar fala e baixa a mão");
+  // Desligado no painel: não avalia
+  await req("/api/dante/config", { method: "PUT", corpo: { proativo: "nao" } });
+  est = await req("/api/dante/estado");
+  ok(est.j.config.proativo === "nao", "iniciativa desligada");
+  await req("/api/dante/config", { method: "PUT", corpo: { proativo: "sim" } });
+  r = await req(`/api/dante/reunioes/${rid2}/baixar_mao`, { method: "POST" });
+  ok(r.j.ok, "baixar a mão pelo painel");
+  console.log("Dante ok (com mão levantada).");
 }

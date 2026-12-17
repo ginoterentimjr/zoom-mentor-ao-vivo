@@ -16,11 +16,23 @@
   .estado{margin-top:.6vh;font-size:2.4vh;color:#CFC6BA;height:3vh;display:flex;align-items:center;gap:1vh}
   .ponto{width:1.3vh;height:1.3vh;border-radius:50%;background:#6FBF73;box-shadow:0 0 1.2vh #6FBF73}
   .estado.pensando .ponto{background:#C9A24D;box-shadow:0 0 1.2vh #C9A24D;animation:pisca 1s infinite}
-  .estado.falando .ponto{background:#E5662C;box-shadow:0 0 1.4vh #E5662C}
+  .estado.falando .ponto,.estado.mao .ponto{background:#E5662C;box-shadow:0 0 1.4vh #E5662C}
+  .estado.mao .ponto{animation:pisca 1s infinite}
   @keyframes pisca{50%{opacity:.25}}
   .marca{position:absolute;bottom:3.2vh;left:0;right:0;text-align:center;font-size:1.7vh;letter-spacing:.3em;color:#8C7F70;z-index:2}
   .legenda{position:absolute;left:8vw;right:8vw;bottom:8vh;text-align:center;font-size:2.6vh;line-height:1.35;color:#F6F2EC;z-index:3;opacity:0;transition:opacity .4s}
   .legenda.ver{opacity:1}
+  /* Mão levantada: aparece no quadro do Dante em qualquer plataforma */
+  .mao{position:absolute;top:5vh;right:5vw;z-index:4;display:flex;flex-direction:column;align-items:center;gap:1.4vh;opacity:0;transform:translateY(6vh) scale(.8);transition:opacity .5s,transform .6s cubic-bezier(.2,1.4,.4,1)}
+  .mao.ver{opacity:1;transform:none}
+  .mao-disco{width:22vh;height:22vh;border-radius:50%;background:#E5662C;display:grid;place-items:center;box-shadow:0 0 0 1.4vh rgba(229,102,44,.25),0 0 6vh rgba(229,102,44,.55);animation:pulsa 1.6s ease-in-out infinite}
+  .mao-disco svg{width:13vh;height:13vh;transform-origin:50% 90%;animation:acena 1.6s ease-in-out infinite}
+  .mao-txt{background:#FBEEE5;color:#2A211C;border-radius:1.2vh;padding:1.2vh 2vh;text-align:center;max-width:34vw}
+  .mao-txt b{display:block;font-size:2.5vh;color:#B04A1C;letter-spacing:.04em}
+  .mao-txt span{display:block;font-size:2.1vh;margin-top:.4vh}
+  .mao-txt i{display:block;font-style:normal;font-size:1.9vh;color:#5A5045;margin-top:.6vh}
+  @keyframes pulsa{50%{box-shadow:0 0 0 2.6vh rgba(229,102,44,.12),0 0 8vh rgba(229,102,44,.7)}}
+  @keyframes acena{0%,100%{transform:rotate(-10deg)}50%{transform:rotate(12deg)}}
 </style>
 </head>
 <body>
@@ -33,6 +45,10 @@
     <div class="estado" id="estado"><span class="ponto"></span><span id="estado-txt">Ouvindo a reunião</span></div>
   </div>
   <div class="legenda" id="legenda"></div>
+  <div class="mao" id="mao">
+    <div class="mao-disco"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 11V6a2 2 0 0 0-4 0"/><path d="M14 10V4a2 2 0 0 0-4 0v2"/><path d="M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></svg></div>
+    <div class="mao-txt"><b>Tenho uma contribuição</b><span id="mao-tema"></span><i>Diga: “Dante, pode falar”</i></div>
+  </div>
   <div class="marca">GINO TERENTIM · RETHINKING LEARNING</div>
 </div>
 <audio id="voz" preload="auto"></audio>
@@ -152,8 +168,12 @@ async function ciclo(){
   if (!ocupado){
     try {
       const r = await fetch(api(`proxima?depois=${ultimo}`)).then((x) => x.json());
-      if (r.intervencao) { falar(r.intervencao); }
+      const m = document.getElementById("mao");
+      if (r.mao) { document.getElementById("mao-tema").textContent = r.mao.tema || ""; m.classList.add("ver"); }
+      else m.classList.remove("ver");
+      if (r.intervencao) { m.classList.remove("ver"); falar(r.intervencao); }
       else if (r.pensando) mudar("pensando", "Pensando");
+      else if (r.mao) { if (modo !== "mao") mudar("mao", "Pedindo a palavra"); }
       else if (modo !== "ouvindo") mudar("ouvindo", "Ouvindo a reunião");
     } catch {}
   }

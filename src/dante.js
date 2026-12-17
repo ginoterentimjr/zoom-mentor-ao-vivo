@@ -16,7 +16,20 @@ const JANELA_FALAS = 60; // falas recentes enviadas como contexto
 const ESPERA_CONTINUACAO_MS = 2500; // espera a pessoa terminar a pergunta depois de dizer "Dante"
 const VOZ_PADRAO = ""; // definida no painel (ID de voz da ElevenLabs)
 
-export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva TEXT`, `ALTER TABLE dante_reunioes ADD COLUMN agenda_chave TEXT`];
+export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva TEXT`, `ALTER TABLE dante_reunioes ADD COLUMN agenda_chave TEXT`,
+  `ALTER TABLE dante_reunioes ADD COLUMN mao_tema TEXT`,
+  `ALTER TABLE dante_reunioes ADD COLUMN mao_contribuicao TEXT`,
+  `ALTER TABLE dante_reunioes ADD COLUMN mao_em INTEGER`,
+  `ALTER TABLE dante_reunioes ADD COLUMN avaliado_em INTEGER`,
+  `ALTER TABLE dante_reunioes ADD COLUMN avaliado_ate INTEGER`,
+  `ALTER TABLE dante_reunioes ADD COLUMN contribuiu_em INTEGER`,
+];
+
+// Contribuição por iniciativa própria: a cada minuto de conversa, o Dante avalia se tem algo a acrescentar.
+const AVALIAR_A_CADA_MS = 60000;
+const FALAS_NOVAS_MINIMAS = 4;
+const PAUSA_DEPOIS_DE_CONTRIBUIR_MS = 4 * 60000;
+const MAO_EXPIRA_MS = 6 * 60000;
 
 const ARQUIVOS_PADRAO = ["/Gino Terentim/DANTE/Dante_Base_de_Conhecimento_v3.md", "/Gino Terentim/DANTE/Dante_Registro_Operacional.md", "/Gino Terentim/DANTE/Dante_Aplicacoes_GitHub.md"].join("\n");
 
@@ -99,11 +112,12 @@ async function lerConfig(env) {
     apresentacao: c.apresentacao || "",
     base_arquivos: c.base_arquivos ?? ARQUIVOS_PADRAO,
     agenda_ics: c.agenda_ics || "",
+    proativo: c.proativo === "nao" ? "nao" : "sim",
   };
 }
 
 async function gravarConfig(env, dados) {
-  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao", "base_arquivos", "agenda_ics"];
+  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao", "base_arquivos", "agenda_ics", "proativo"];
   for (const [k, v] of Object.entries(dados || {})) {
     if (!permitidas.includes(k)) continue;
     await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor")
@@ -115,7 +129,7 @@ async function gravarConfig(env, dados) {
 function apresentacaoPadrao(cfg) {
   return (
     `Olá! Eu sou o ${cfg.nome_robo}, assistente de operações da Gino Terentim. Estou acompanhando a reunião e transcrevendo a conversa para a ata.\n` +
-    `Se precisarem de mim, é só dizer "Dante" e a pergunta, em voz ou aqui no chat.`
+    `Se precisarem de mim, é só dizer "Dante" e a pergunta, em voz ou aqui no chat. Quando eu tiver algo a acrescentar, levanto a mão no meu vídeo e aviso aqui com ✋.`
   );
 }
 
@@ -340,7 +354,7 @@ async function gravarNoDropbox(env, caminho, texto) {
 function instrucoesDante(cfg) {
   return `Você é o ${cfg.nome_robo}, o colaborador de operações da empresa Gino Terentim (Rethinking Learning), integrado à equipe desde 26/11/2026. Gino Terentim é o seu gestor. Você está dentro de uma reunião, como participante, e recebe a transcrição da conversa em tempo real (com o nome de quem falou) e o chat.
 
-Você só fala quando alguém o chama pelo nome ("Dante, ...") ou escreve para você no chat. Nesse momento, use o que foi dito na reunião, a base da empresa, os aprendizados aprovados pelo Gino, o dossiê desta reunião e, se precisar, a busca no Dropbox, para dar uma contribuição útil e estratégica: um dado, uma pendência, uma decisão anterior, um risco, um próximo passo.
+Você só fala em voz quando alguém o chama pelo nome ("Dante, ...") ou escreve para você no chat. Nesse momento, use o que foi dito na reunião, a base da empresa, os aprendizados aprovados pelo Gino, o dossiê desta reunião e, se precisar, a busca no Dropbox, para dar uma contribuição útil e estratégica: um dado, uma pendência, uma decisão anterior, um risco, um próximo passo.
 
 Como você responde:
 - "voz": o que você vai dizer em voz alta. Curto, de uma a três frases, em português do Brasil, natural para ser ouvido, sem listas, sem siglas soletradas e sem links. Vá direto ao ponto.
@@ -356,7 +370,15 @@ Limites que você nunca ultrapassa:
 - Registro executivo, cordial e seguro. Nunca use travessão. Evite a construção "não é X, é Y".
 - Trate as pessoas pelo primeiro nome.
 
-Registre sempre a resposta pela ferramenta "responder". Use "buscar_dropbox" antes, se precisar de um documento.`;
+Contribuição por iniciativa própria (quando a mensagem pedir uma AVALIAÇÃO):
+- Como um bom colaborador numa reunião, você acompanha a conversa e, quando tem algo que realmente acrescenta, pede a palavra levantando a mão. A régua é alta: um fato concreto da base, do dossiê ou do Dropbox que muda a conversa (uma pendência, uma decisão anterior, um prazo, um número, um documento que já existe, uma contradição com o que foi dito, um risco). Resumo, opinião genérica, elogio, repetição do que já foi dito ou algo que a pessoa certa na reunião já sabe ficam de fora. Na maior parte das avaliações, a resposta certa é "nada".
+- "chat": quando a contribuição é pontual e não precisa ser falada nem discutida (um nome de arquivo, uma data, um número, um link). Ela vai direto para o chat de todos.
+- "mao": quando vale ser dita e conversada. Escreva em "tema" o assunto em poucas palavras e em "voz" o que você dirá quando lhe derem a palavra.
+- "privado" pode acompanhar qualquer modo, inclusive "nada", quando o alerta é só para o Gino.
+- Não repita uma contribuição que você já fez nesta reunião e não interrompa uma decisão que já foi tomada.
+- Registre a avaliação pela ferramenta "contribuir". A ferramenta "responder" é só para os chamados.
+
+Registre sempre a resposta a um chamado pela ferramenta "responder". Use "buscar_dropbox" antes, se precisar de um documento.`;
 }
 
 async function aprendizadosAprovados(env) {
@@ -395,17 +417,32 @@ const FERRAMENTAS_DANTE = [
     },
   },
   {
+    name: "contribuir",
+    description: "Registra a avaliação de iniciativa própria do Dante: nada, uma contribuição pontual no chat ou a mão levantada para falar.",
+    input_schema: {
+      type: "object",
+      properties: {
+        modo: { type: "string", enum: ["nada", "chat", "mao"] },
+        tema: { type: "string" },
+        chat: { type: "string" },
+        voz: { type: "string" },
+        privado: { type: "string" },
+      },
+      required: ["modo"],
+    },
+  },
+  {
     name: "buscar_dropbox",
     description: "Busca arquivos no Dropbox da empresa pelo nome e pelo conteúdo e devolve os caminhos e o início dos arquivos de texto. A pasta Administrativo fica de fora.",
     input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] },
   },
 ];
 
-export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
+async function sistemaDante(env, reuniao) {
   const cfg = await lerConfig(env);
   const aprovados = await aprendizadosAprovados(env);
   const viva = await baseViva(env, reuniao, cfg).catch(() => null);
-  const sistema = [
+  return [
     { type: "text", text: instrucoesDante(cfg) },
     {
       type: "text",
@@ -416,17 +453,11 @@ export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
     },
     { type: "text", text: `DOSSIÊ DESTA REUNIÃO: ${reuniao.titulo}\n\n${reuniao.dossie || "(sem dossiê)"}` },
   ];
-  const conversa = falasRecentes.map(linhaFala).join("\n");
-  const mensagens = [
-    {
-      role: "user",
-      content:
-        `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
-        `Transcrição recente da reunião:\n${conversa || "(nada ainda)"}\n\n` +
-        `CHAMADO para você, de ${gatilho.autor || "um participante"}${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}\n\n` +
-        `Responda pela ferramenta "responder".`,
-    },
-  ];
+}
+
+// Conversa com o modelo até ele usar a ferramenta final (com até três buscas no Dropbox no caminho).
+async function rodarDante(env, sistema, texto, ferramentaFinal) {
+  const mensagens = [{ role: "user", content: texto }];
   let tokensEntrada = 0;
   let tokensSaida = 0;
   let modelo = MODELO_DANTE;
@@ -437,38 +468,141 @@ export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
       system: sistema,
       messages: mensagens,
       tools: FERRAMENTAS_DANTE,
-      tool_choice: { type: "auto" },
+      tool_choice: rodada === 3 ? { type: "tool", name: ferramentaFinal } : { type: "auto" },
     });
     modelo = dados.model || modelo;
     tokensEntrada += (dados.usage?.input_tokens || 0) + (dados.usage?.cache_read_input_tokens || 0) + (dados.usage?.cache_creation_input_tokens || 0);
     tokensSaida += dados.usage?.output_tokens || 0;
     const blocos = dados.content || [];
-    const resposta = blocos.find((b) => b.type === "tool_use" && b.name === "responder");
-    if (resposta) {
-      const r = resposta.input || {};
-      return {
-        voz: limparTexto(r.voz || ""),
-        chat: limparTexto(r.chat || ""),
-        privado: limparTexto(r.privado || ""),
-        aprendizado: limparTexto(r.aprendizado || ""),
-        modelo,
-        tokensEntrada,
-        tokensSaida,
-      };
-    }
+    const final = blocos.find((b) => b.type === "tool_use" && b.name === ferramentaFinal);
+    if (final) return { entrada: final.input || {}, modelo, tokensEntrada, tokensSaida };
     const buscas = blocos.filter((b) => b.type === "tool_use" && b.name === "buscar_dropbox");
     if (!buscas.length) {
-      const texto = blocos.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
-      return { voz: limparTexto(texto).slice(0, 400), chat: "", privado: "", aprendizado: "", modelo, tokensEntrada, tokensSaida };
+      const solto = blocos.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
+      return { entrada: null, texto: solto, modelo, tokensEntrada, tokensSaida };
     }
     mensagens.push({ role: "assistant", content: blocos });
     const resultados = [];
-    for (const b of buscas) {
-      resultados.push({ type: "tool_result", tool_use_id: b.id, content: await buscarDropbox(env, b.input?.consulta || "") });
-    }
+    for (const b of buscas) resultados.push({ type: "tool_result", tool_use_id: b.id, content: await buscarDropbox(env, b.input?.consulta || "") });
+    // Outras ferramentas chamadas no mesmo turno recebem um retorno vazio.
+    for (const b of blocos.filter((x) => x.type === "tool_use" && x.name !== "buscar_dropbox")) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
     mensagens.push({ role: "user", content: resultados });
   }
-  return { voz: "Vou verificar isso e trago a resposta em seguida.", chat: "", privado: "", aprendizado: "", modelo, tokensEntrada, tokensSaida };
+  return { entrada: null, texto: "", modelo, tokensEntrada, tokensSaida };
+}
+
+function maoAtiva(reuniao) {
+  return !!(reuniao?.mao_em && Date.now() - Number(reuniao.mao_em) < MAO_EXPIRA_MS);
+}
+
+export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
+  const sistema = await sistemaDante(env, reuniao);
+  const conversa = falasRecentes.map(linhaFala).join("\n");
+  const mao = maoAtiva(reuniao)
+    ? `\n\nVocê está com a mão levantada para contribuir sobre: ${reuniao.mao_tema}. O que você preparou: ${reuniao.mao_contribuicao}\n` +
+      `Se a pessoa está lhe dando a palavra ("pode falar", "diga"), faça essa contribuição, atualizada pelo que foi dito desde então. Se pediram para baixar a mão ou disseram que não é o momento, deixe "voz" vazia.`
+    : "";
+  const texto =
+    `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
+    `Transcrição recente da reunião:\n${conversa || "(nada ainda)"}\n\n` +
+    `CHAMADO para você, de ${gatilho.autor || "um participante"}${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}${mao}\n\n` +
+    `Responda pela ferramenta "responder".`;
+  const r = await rodarDante(env, sistema, texto, "responder");
+  if (!r.entrada) {
+    return { voz: limparTexto(r.texto || "Vou verificar isso e trago a resposta em seguida.").slice(0, 400), chat: "", privado: "", aprendizado: "", modelo: r.modelo, tokensEntrada: r.tokensEntrada, tokensSaida: r.tokensSaida };
+  }
+  const e = r.entrada;
+  return {
+    voz: limparTexto(e.voz || ""),
+    chat: limparTexto(e.chat || ""),
+    privado: limparTexto(e.privado || ""),
+    aprendizado: limparTexto(e.aprendizado || ""),
+    modelo: r.modelo,
+    tokensEntrada: r.tokensEntrada,
+    tokensSaida: r.tokensSaida,
+  };
+}
+
+// A cada minuto de conversa nova, o Dante avalia se tem algo a acrescentar (mão levantada ou nota no chat).
+export async function avaliarContribuicao(env, reuniaoId) {
+  const agoraMs = Date.now();
+  // Reserva a avaliação (só uma por vez, no máximo uma por minuto e só com conversa nova suficiente).
+  const reserva = await env.DB.prepare(
+    `UPDATE dante_reunioes SET avaliado_em = ?, avaliado_ate = (SELECT MAX(id) FROM dante_falas WHERE reuniao_id = ?)
+     WHERE id = ? AND status = 'ao_vivo'
+       AND (avaliado_em IS NULL OR avaliado_em < ?)
+       AND (contribuiu_em IS NULL OR contribuiu_em < ?)
+       AND (mao_em IS NULL OR mao_em < ?)
+       AND (SELECT COUNT(*) FROM dante_falas WHERE reuniao_id = ? AND origem = 'voz' AND id > COALESCE(avaliado_ate, 0)) >= ?
+       AND NOT EXISTS (SELECT 1 FROM dante_intervencoes WHERE reuniao_id = ? AND status IN ('pensando', 'pronta'))`
+  )
+    .bind(agoraMs, reuniaoId, reuniaoId, agoraMs - AVALIAR_A_CADA_MS, agoraMs - PAUSA_DEPOIS_DE_CONTRIBUIR_MS, agoraMs - MAO_EXPIRA_MS, reuniaoId, FALAS_NOVAS_MINIMAS, reuniaoId)
+    .run();
+  if (!reserva.meta?.changes) return null;
+  const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(reuniaoId).first();
+  const { results: recentes } = await env.DB.prepare(
+    "SELECT * FROM (SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id"
+  )
+    .bind(reuniaoId, 40)
+    .all();
+  const { results: feitas } = await env.DB.prepare(
+    "SELECT pergunta, voz, chat FROM dante_intervencoes WHERE reuniao_id = ? AND status NOT IN ('erro') ORDER BY id DESC LIMIT 12"
+  )
+    .bind(reuniaoId)
+    .all();
+  const jaDito = (feitas || []).map((f) => `- ${[f.pergunta, f.voz, f.chat].filter(Boolean).join(" | ").slice(0, 300)}`).join("\n");
+  const sistema = await sistemaDante(env, reuniao);
+  const texto =
+    `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
+    `Transcrição recente da reunião:\n${(recentes || []).map(linhaFala).join("\n")}\n\n` +
+    `O que você já disse ou sinalizou nesta reunião:\n${jaDito || "(nada ainda)"}\n\n` +
+    `AVALIAÇÃO: ninguém chamou você. Você tem algo que realmente acrescenta à conversa agora? Registre pela ferramenta "contribuir" (na dúvida, "nada").`;
+  let r;
+  try {
+    r = await rodarDante(env, sistema, texto, "contribuir");
+  } catch (e) {
+    return null;
+  }
+  const c = r.entrada || { modo: "nada" };
+  const modo = ["chat", "mao"].includes(c.modo) ? c.modo : "nada";
+  const chat = limparTexto(c.chat || "");
+  const voz = limparTexto(c.voz || "");
+  const tema = limparTexto(c.tema || "").slice(0, 120);
+  const privado = limparTexto(c.privado || "");
+  const quando = agora();
+  if (modo === "chat" && chat) {
+    await env.DB.prepare(
+      "INSERT INTO dante_intervencoes (reuniao_id, pergunta, chat, privado, status, criada_em, modelo, tokens_entrada, tokens_saida) VALUES (?, ?, ?, ?, 'nota_no_chat', ?, ?, ?, ?)"
+    )
+      .bind(reuniaoId, "Iniciativa própria: nota no chat", chat, privado || null, quando, r.modelo, r.tokensEntrada, r.tokensSaida)
+      .run();
+    await env.DB.prepare("UPDATE dante_reunioes SET contribuiu_em = ? WHERE id = ?").bind(agoraMs, reuniaoId).run();
+    if (reuniao.bot_id) await enviarNoChat(env, reuniao.bot_id, "everyone", chat).catch(() => {});
+  } else if (modo === "mao" && voz) {
+    const temaFinal = tema || "um ponto da conversa";
+    await env.DB.prepare("UPDATE dante_reunioes SET mao_tema = ?, mao_contribuicao = ?, mao_em = ? WHERE id = ?").bind(temaFinal, voz, agoraMs, reuniaoId).run();
+    await env.DB.prepare(
+      "INSERT INTO dante_intervencoes (reuniao_id, pergunta, voz, chat, privado, status, criada_em, modelo, tokens_entrada, tokens_saida) VALUES (?, ?, ?, ?, ?, 'mao_levantada', ?, ?, ?, ?)"
+    )
+      .bind(reuniaoId, `Mão levantada: ${temaFinal}`, voz, chat || null, privado || null, quando, r.modelo, r.tokensEntrada, r.tokensSaida)
+      .run();
+    if (reuniao.bot_id) {
+      await enviarNoChat(env, reuniao.bot_id, "everyone", `✋ Tenho uma contribuição sobre ${temaFinal}. Quando for oportuno, é só dizer: "Dante, pode falar".`).catch(() => {});
+    }
+  } else {
+    await env.DB.prepare(
+      "INSERT INTO dante_intervencoes (reuniao_id, pergunta, privado, status, criada_em, modelo, tokens_entrada, tokens_saida) VALUES (?, ?, ?, 'avaliou', ?, ?, ?, ?)"
+    )
+      .bind(reuniaoId, "Iniciativa própria: nada a acrescentar", privado || null, quando, r.modelo, r.tokensEntrada, r.tokensSaida)
+      .run();
+  }
+  if (privado && reuniao.bot_id && reuniao.gino_participante) await enviarNoChat(env, reuniao.bot_id, reuniao.gino_participante, privado).catch(() => {});
+  return { modo, tema, chat, voz, privado };
+}
+
+async function baixarMao(env, reuniaoId, status) {
+  await env.DB.prepare("UPDATE dante_reunioes SET mao_tema = NULL, mao_contribuicao = NULL, mao_em = NULL WHERE id = ?").bind(reuniaoId).run();
+  await env.DB.prepare("UPDATE dante_intervencoes SET status = ? WHERE reuniao_id = ? AND status = 'mao_levantada'").bind(status, reuniaoId).run();
 }
 
 // Chamaram o Dante: espera a pessoa terminar a frase, pensa e publica a resposta.
@@ -495,6 +629,8 @@ async function atenderChamado(env, reuniaoId, falaId) {
   const intId = ins.meta?.last_row_id;
   try {
     const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta }, recentes || []);
+    if (maoAtiva(reuniao)) await baixarMao(env, reuniaoId, r.voz ? "mao_atendida" : "mao_baixada");
+    await env.DB.prepare("UPDATE dante_reunioes SET contribuiu_em = ? WHERE id = ?").bind(Date.now(), reuniaoId).run();
     await env.DB.prepare(
       "UPDATE dante_intervencoes SET voz = ?, chat = ?, privado = ?, status = ?, modelo = ?, tokens_entrada = ?, tokens_saida = ? WHERE id = ?"
     )
@@ -575,6 +711,8 @@ export async function webhookDante(request, env, ctx, url) {
   const privadaAoDante = origem === "chat" && destino && !/everyone|todos/i.test(destino);
   if (nova && falaId && (chamouDante(texto, cfg.nome_robo) || privadaAoDante)) {
     ctx.waitUntil(atenderChamado(env, reuniao.id, falaId));
+  } else if (nova && falaId && origem === "voz" && cfg.proativo !== "nao") {
+    ctx.waitUntil(avaliarContribuicao(env, reuniao.id).catch(() => {}));
   }
   return json({ ok: true });
 }
@@ -609,7 +747,8 @@ async function apiAgente(request, env, ctx, url) {
       .bind(id, depois)
       .first();
     const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status = 'pensando'").bind(id).first();
-    return json({ ok: true, intervencao: it || null, pensando: !!pensando?.n });
+    if (reuniao.mao_em && !maoAtiva(reuniao)) await baixarMao(env, id, "mao_expirada");
+    return json({ ok: true, intervencao: it || null, pensando: !!pensando?.n, mao: maoAtiva(reuniao) ? { tema: reuniao.mao_tema } : null });
   }
   if (acao === "audio") {
     const intId = Number(partes[4]);
@@ -838,9 +977,10 @@ export async function apiDante(request, env, ctx, url, origem) {
       await sincronizarDante(env, ctx, reuniao);
       const atual = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(id).first();
       const { results: falas } = await env.DB.prepare("SELECT * FROM dante_falas WHERE reuniao_id = ? ORDER BY id DESC LIMIT 400").bind(id).all();
-      const { results: intervencoes } = await env.DB.prepare("SELECT * FROM dante_intervencoes WHERE reuniao_id = ? ORDER BY id DESC").bind(id).all();
+      const { results: intervencoes } = await env.DB.prepare("SELECT * FROM dante_intervencoes WHERE reuniao_id = ? AND status != 'avaliou' ORDER BY id DESC").bind(id).all();
+      const avaliacoes = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status = 'avaliou'").bind(id).first();
       const { token, ...semToken } = atual;
-      return json({ ok: true, reuniao: semToken, falas: (falas || []).reverse(), intervencoes });
+      return json({ ok: true, reuniao: { ...semToken, mao_ativa: maoAtiva(atual) }, falas: (falas || []).reverse(), intervencoes, avaliacoes_sem_contribuicao: avaliacoes?.n || 0 });
     }
     if (!acao && metodo === "PATCH") {
       const b = await request.json().catch(() => ({}));
@@ -856,6 +996,11 @@ export async function apiDante(request, env, ctx, url, origem) {
       const novo = reuniao.status === "agendada" ? "cancelada" : "encerrada";
       await env.DB.prepare("UPDATE dante_reunioes SET status = ?, fim = COALESCE(fim, ?) WHERE id = ?").bind(novo, agora(), id).run();
       if (novo === "encerrada") ctx.waitUntil(gerarAta(env, id).catch(() => {}));
+      return json({ ok: true });
+    }
+    if (acao === "/baixar_mao" && metodo === "POST") {
+      await baixarMao(env, id, "mao_baixada");
+      await env.DB.prepare("UPDATE dante_reunioes SET contribuiu_em = ? WHERE id = ?").bind(Date.now(), id).run();
       return json({ ok: true });
     }
     if (acao === "/ata" && metodo === "POST") {
