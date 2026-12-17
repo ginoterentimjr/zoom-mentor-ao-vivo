@@ -1289,4 +1289,4 @@ export async function apiDante(request, env, ctx, url, origem) {
   return erro("Rota do Dante não encontrada.", 404);
 }
 
-export { apiAgente, sincronizarDante, chamarClaude, linhaFala, lerConfig, gravarNoDropbox };
+export { apiAgente, sincronizarDante, chamarClaude, linhaFala, lerConfig, gravarNoDropbox, vozMp3 };

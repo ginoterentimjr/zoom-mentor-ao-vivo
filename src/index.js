@@ -4,8 +4,9 @@
 
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 import { apiExterna } from "./reunioes.js";
+import { lerConfig as lerConfigDante, vozMp3 } from "./dante.js";
 
-const VERSAO = "2.6.0";
+const VERSAO = "2.7.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -17,6 +18,17 @@ const HISTORICO_CHAT = 20; // mensagens recentes enviadas como contexto
 // ---------------------------------------------------------------------------
 
 const ESQUEMA = [
+  `CREATE TABLE IF NOT EXISTS mentor_falas (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     sessao_id INTEGER NOT NULL,
+     curso_id INTEGER NOT NULL,
+     pergunta TEXT,
+     voz TEXT,
+     status TEXT NOT NULL DEFAULT 'pensando',
+     erro TEXT,
+     criada_em TEXT NOT NULL,
+     falada_em TEXT
+   )`,
   `CREATE TABLE IF NOT EXISTS aula_falas (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      sessao_id INTEGER NOT NULL,
@@ -101,6 +113,7 @@ const MIGRACOES = [
   "ALTER TABLE sessoes ADD COLUMN aula_avaliada_ate INTEGER",
   "ALTER TABLE sessoes ADD COLUMN aula_postou_em INTEGER",
   "ALTER TABLE sessoes ADD COLUMN aula_postagens INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE cursos ADD COLUMN token_agente TEXT",
 ];
 
 // Estados em que o robô está (ou deve estar) na reunião agora.
@@ -323,7 +336,7 @@ async function fotoDoCurso(env, origem, curso) {
 
 // Assinatura da configuração do robô: câmera (animada ou foto) e se acompanha o áudio da aula.
 function configRobo(curso) {
-  return `${curso.avatar_animado !== 0 ? "animado" : "foto"}|${curso.acompanhar_aula ? "audio" : "chat"}`;
+  return `${curso.avatar_animado !== 0 ? "animado" : "foto"}|${curso.acompanhar_aula ? "audio" : "chat"}|v2`;
 }
 function configDaSessao(s) {
   return s.config_robo || `${s.avatar || "foto"}|chat`;
@@ -369,7 +382,11 @@ async function colocarRoboNaReuniao(env, origem, curso, zoomLink, entrarEm = nul
   // A câmera do robô: a página animada (o guepardo pisca, olha e respira) ou, se desligada, a foto parada.
   if (curso.avatar_animado !== 0) {
     corpo.variant = { zoom: "web_4_core", google_meet: "web_4_core", microsoft_teams: "web_4_core" };
-    corpo.output_media = { camera: { kind: "webpage", config: { url: `${origem}/mentor/agente.html` } } };
+    if (!curso.token_agente) {
+      curso.token_agente = bytesParaBase64Url(crypto.getRandomValues(new Uint8Array(24)));
+      await env.DB.prepare("UPDATE cursos SET token_agente = ? WHERE id = ?").bind(curso.token_agente, curso.id).run();
+    }
+    corpo.output_media = { camera: { kind: "webpage", config: { url: `${origem}/mentor/agente.html?c=${curso.id}&t=${encodeURIComponent(curso.token_agente)}` } } };
   }
   const foto = curso.avatar_animado !== 0 ? null : await fotoDoCurso(env, origem, curso);
   if (foto) {
@@ -733,6 +750,99 @@ async function acompanharAula(env, sessaoId) {
   return { decisao: "publicar", texto };
 }
 
+// ---------------------------------------------------------------------------
+// Mentor por voz: quando o professor diz "mentor", o robô responde em áudio (a página da câmera toca a voz).
+// ---------------------------------------------------------------------------
+
+function chamouMentor(texto) {
+  return /\bmentor(a|es)?\b/i.test(String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, ""));
+}
+
+async function atenderMentorPorVoz(env, sessaoId, falaId) {
+  const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(sessaoId).first();
+  const curso = sessao ? await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first() : null;
+  if (!curso) return;
+  const recente = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status = 'pensando'").bind(sessaoId).first();
+  if (recente?.n) return; // já está pensando numa resposta
+  const fala = await env.DB.prepare("SELECT * FROM aula_falas WHERE id = ?").bind(falaId).first();
+  const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, criada_em) VALUES (?, ?, ?, 'pensando', ?)").bind(sessaoId, curso.id, fala?.texto || "", agora()).run();
+  const intId = ins.meta.last_row_id;
+  try {
+    // Espera a pessoa terminar a pergunta (a transcrição chega em pedaços).
+    await new Promise((r) => setTimeout(r, 3500));
+    const { results: depois } = await env.DB.prepare("SELECT texto FROM aula_falas WHERE sessao_id = ? AND id > ? AND autor IS ? ORDER BY id LIMIT 4").bind(sessaoId, falaId, fala?.autor ?? null).all();
+    const pergunta = [fala?.texto, ...(depois || []).map((d) => d.texto)].filter(Boolean).join(" ");
+    const { results: falas } = await env.DB.prepare("SELECT * FROM (SELECT * FROM aula_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 900) ORDER BY id").bind(sessaoId).all();
+    const transcricao = (falas || []).map((f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`).join("\n").slice(-90000);
+    const pedido =
+      `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
+      `Transcrição automática da aula até agora (pode ter erros de reconhecimento):\n${transcricao}\n\n` +
+      `CHAMADO EM VOZ para você, de ${fala?.autor || "o professor"}: ${pergunta}\n\n` +
+      `Você foi chamado pelo nome na aula e vai responder EM VOZ, ao vivo, para a turma inteira. Fale como um colega de turma brilhante e simpático: frases curtas, naturais, sem listas, sem emojis, sem markdown, sem travessão, de 20 a 45 segundos (no máximo 110 palavras). ` +
+      `Responda exatamente ao que foi pedido (o principal insight, uma pergunta de prova, um desafio para a turma), com base no que você ouviu da aula e no caderno. Pode citar o que alguém disse na aula. Não revele resposta de atividade ou caso que o professor ainda não revelou. Se a menção a "mentor" não foi um chamado para você, deixe "voz" vazia. Registre pela ferramenta "falar".`;
+    const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify({
+        model: curso.modelo || env.MODELO || MODELO_PADRAO,
+        max_tokens: 900,
+        system: [
+          { type: "text", text: instrucoesFixas(curso) },
+          { type: "text", text: `CADERNO DO CURSO\n\n${curso.caderno || "(vazio)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
+        ],
+        messages: [{ role: "user", content: pedido }],
+        tools: [{ name: "falar", description: "O que o mentor fala em voz para a turma.", input_schema: { type: "object", properties: { voz: { type: "string" }, chat: { type: "string", description: "Opcional: um complemento curto escrito no chat." } }, required: ["voz"] } }],
+        tool_choice: { type: "tool", name: "falar" },
+      }),
+    });
+    const dados = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(`${resp.status} ${dados?.error?.message || ""}`);
+    const e = (dados.content || []).find((b) => b.type === "tool_use")?.input || {};
+    const voz = limparTexto(e.voz || "").replace(/[*_#]/g, "").slice(0, 1200);
+    if (!voz) {
+      await env.DB.prepare("UPDATE mentor_falas SET status = 'sem_voz', pergunta = ? WHERE id = ?").bind(pergunta, intId).run();
+      return;
+    }
+    await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ? WHERE id = ?").bind(voz, pergunta, intId).run();
+    await registrarEvento(env, curso.id, sessaoId, "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
+    const chat = limparTexto(e.chat || "");
+    if (chat && sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", chat).catch(() => {});
+  } catch (err) {
+    await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = ? WHERE id = ?").bind(String(err.message || err).slice(0, 300), intId).run();
+    await registrarEvento(env, curso.id, sessaoId, "erro_mentor_voz", String(err.message || err).slice(0, 300));
+  }
+}
+
+async function apiMentorAgente(request, env, url) {
+  // /api/mentor-agente/{cursoId}/{acao}[/{id}]?t=token
+  const partes = url.pathname.split("/").filter(Boolean);
+  const cursoId = Number(partes[2]);
+  const acao = partes[3];
+  const curso = cursoId ? await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(cursoId).first() : null;
+  if (!curso?.token_agente || url.searchParams.get("t") !== curso.token_agente) return erro("não autorizado", 401);
+  if (acao === "proxima") {
+    const depois = Number(url.searchParams.get("depois") || 0);
+    const it = await env.DB.prepare("SELECT id, voz FROM mentor_falas WHERE curso_id = ? AND status = 'pronta' AND id > ? AND criada_em > ? ORDER BY id LIMIT 1")
+      .bind(cursoId, depois, new Date(Date.now() - 10 * 60000).toISOString())
+      .first();
+    const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE curso_id = ? AND status = 'pensando'").bind(cursoId).first();
+    return json({ ok: true, fala: it || null, pensando: !!pensando?.n });
+  }
+  if (acao === "audio") {
+    const it = await env.DB.prepare("SELECT voz FROM mentor_falas WHERE id = ? AND curso_id = ?").bind(Number(partes[4]), cursoId).first();
+    if (!it?.voz) return erro("sem fala", 404);
+    const cfg = await lerConfigDante(env);
+    const r = await vozMp3(env, it.voz, cfg.voz_id);
+    if (!r.ok) return erro(`voz ${r.status}`, 502);
+    return new Response(r.body, { headers: { "content-type": "audio/mpeg", "cache-control": "no-store" } });
+  }
+  if (acao === "falou" && request.method === "POST") {
+    await env.DB.prepare("UPDATE mentor_falas SET status = 'falada', falada_em = ? WHERE id = ? AND curso_id = ?").bind(agora(), Number(partes[4]), cursoId).run();
+    return json({ ok: true });
+  }
+  return erro("rota desconhecida", 404);
+}
+
 async function processarMensagem(env, mensagemId) {
   const msg = await env.DB.prepare("SELECT * FROM mensagens WHERE id = ?").bind(mensagemId).first();
   if (!msg) return;
@@ -832,7 +942,8 @@ async function webhookRecall(request, env, ctx) {
     const ins = await env.DB.prepare("INSERT OR IGNORE INTO aula_falas (sessao_id, autor, anfitriao, texto, recebida_em, chave) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(sessao.id, d.participant?.name || null, d.participant?.is_host ? 1 : 0, texto, agora(), chave)
       .run();
-    if (ins.meta?.changes && curso.acompanhar_aula) ctx.waitUntil(acompanharAula(env, sessao.id).catch(() => {}));
+    if (ins.meta?.changes && chamouMentor(texto)) ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id).catch(() => {}));
+    else if (ins.meta?.changes && curso.acompanhar_aula) ctx.waitUntil(acompanharAula(env, sessao.id).catch(() => {}));
     return json({ ok: true });
   }
 
@@ -1317,6 +1428,10 @@ export default {
         if (request.method !== "POST") return json({ ok: true, servico: "dante", versao: VERSAO });
         await garantirEsquema(env);
         return await webhookDante(request, env, ctx, url);
+      }
+      if (url.pathname.startsWith("/api/mentor-agente/")) {
+        await garantirEsquema(env);
+        return await apiMentorAgente(request, env, url);
       }
       if (url.pathname.startsWith("/api/dante-externo/")) {
         await garantirEsquema(env);

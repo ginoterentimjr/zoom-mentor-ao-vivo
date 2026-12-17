@@ -43,6 +43,10 @@ globalThis.fetch = async (url, op = {}) => {
     const txt = JSON.parse(op.body).messages[0].content;
     return new Response(JSON.stringify({ model: "claude-haiku-5-5", content: [{ type: "text", text: /de SP|parab/i.test(txt) ? "SOCIAL" : "ANALISAR" }], usage: { input_tokens: 80, output_tokens: 2 } }), { status: 200 });
   }
+  if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "falar")) {
+    globalThis.pedidoMentorVoz = JSON.parse(op.body);
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "f1", name: "falar", input: { voz: "O principal insight para mim foi que o Scrum Master cuida da eficácia do time — e não das tarefas." } }], usage: {} }), { status: 200 });
+  }
   if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "intervir")) {
     globalThis.avaliacoesAula = (globalThis.avaliacoesAula || 0) + 1;
     globalThis.ultimoPedidoAula = JSON.parse(op.body);
@@ -127,7 +131,7 @@ assert.equal(r.status, 200, JSON.stringify(r.j)); const sessaoId = r.j.sessao_id
 {
   const c = chamadas.find((x) => x.url.endsWith("/bot/")).corpo;
   assert.equal(c.output_media.camera.kind, "webpage");
-  assert.ok(c.output_media.camera.config.url.endsWith("/mentor/agente.html"));
+  assert.ok(/\/mentor\/agente\.html\?c=\d+&t=/.test(c.output_media.camera.config.url));
   assert.equal(c.variant.zoom, "web_4_core");
   assert.equal(c.automatic_video_output, undefined);
   assert.ok(c.chat.on_participant_join.exclude_host);
@@ -255,7 +259,7 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
   r = await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: true } });
   assert.equal(r.status, 200);
   r = await req(`/api/cursos/${cursoId}/renovar`, { method: "POST" });
-  assert.equal(r.j.renovadas.filter((x) => x.config === "animado|audio").length, 1, "entrada agendada passa a acompanhar a aula");
+  assert.equal(r.j.renovadas.filter((x) => x.config === "animado|audio|v2").length, 1, "entrada agendada passa a acompanhar a aula");
   r = await req(`/api/cursos/${cursoId}/entrar`, { method: "POST", corpo: {} });
   const sidAula = r.j.sessao_id;
   const cria = chamadas.filter((x) => x.url.endsWith("/bot/")).at(-1).corpo;
@@ -280,6 +284,23 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
   assert.equal((globalThis.avaliacoesAula || 0) - antes, 1, "respeita o intervalo");
   r = await req(`/api/cursos/${cursoId}`);
   assert.ok(r.j.eventos.some((e) => e.tipo === "intervencao_aula"), "registrado nos eventos");
+  // Chamado em voz: "E aí, mentor..." vira fala em áudio tocada pela página da câmera
+  {
+    const urlCam = new URL(cria.output_media.camera.config.url);
+    const cid = urlCam.searchParams.get("c"), tk = urlCam.searchParams.get("t");
+    let px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    assert.equal(px.j.fala, null);
+    assert.equal((await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=errado`)).status, 401, "token errado bloqueado");
+    await fala("Gino Terentim", "E aí, mentor, qual foi o principal insight da aula para você?", true, 50);
+    assert.match(globalThis.pedidoMentorVoz.messages[0].content, /CHAMADO EM VOZ/);
+    assert.match(globalThis.pedidoMentorVoz.messages[0].content, /eficácia/);
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    assert.ok(px.j.fala && /insight/.test(px.j.fala.voz) && !/—/.test(px.j.fala.voz), "fala pronta, sem travessão");
+    const falou = await req(`/api/mentor-agente/${cid}/falou/${px.j.fala.id}?t=${encodeURIComponent(tk)}`, { method: "POST" });
+    assert.equal(falou.status, 200);
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    assert.equal(px.j.fala, null, "não repete a fala");
+  }
   await req(`/api/sessoes/${sidAula}/sair`, { method: "POST" });
   await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: false } });
 }

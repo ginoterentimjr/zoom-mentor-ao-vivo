@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; media-src 'self' blob:;">
 <title>Mentor Gino (IA)</title>
 <style>
 @font-face{font-family:Poppins;src:url(/dante/assets/fonts/Poppins-Medium.ttf) format("truetype");font-weight:500}
@@ -18,8 +18,9 @@ canvas{position:absolute;inset:0;width:1280px;height:720px}
 <body>
 <div id="palco">
   <canvas id="c" width="1280" height="720"></canvas>
-  <div class="status"><i></i><span id="txt">Acompanhando a aula</span></div>
+  <div class="status"><i id="ponto"></i><span id="txt">Acompanhando a aula</span></div>
 </div>
+<audio id="voz" preload="auto"></audio>
 <script>
 // Encaixa o palco de 1280 x 720 na janela (a Recall usa 1280 x 720).
 const palco = document.getElementById("palco");
@@ -39,6 +40,42 @@ const OLHOS = [
 ];
 const CRISTAL = { x: 514, y: 232 };
 const PELO = "#D2AE7C", PELO_ESCURO = "#B98F5E", TRACO = "#22140D";
+
+// Voz: quando o professor chama "mentor", o servidor prepara a fala e esta página toca o áudio na reunião.
+const prm = new URLSearchParams(location.search);
+const CURSO = prm.get("c"), TOKEN = prm.get("t");
+let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
+const audio = document.getElementById("voz");
+let analisador = null, dadosAudio = null;
+function prepararAnalise(){
+  if (analisador) return;
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ac.createMediaElementSource(audio);
+    analisador = ac.createAnalyser(); analisador.fftSize = 256;
+    src.connect(analisador); analisador.connect(ac.destination);
+    dadosAudio = new Uint8Array(analisador.frequencyBinCount);
+  } catch {}
+}
+async function buscarFala(){
+  if (!CURSO || !TOKEN || falando) return;
+  try {
+    const r = await fetch(`/api/mentor-agente/${CURSO}/proxima?depois=${ultimaFala}&t=${encodeURIComponent(TOKEN)}`, { cache: "no-store" }).then((x) => x.json());
+    pensandoVoz = !!r.pensando;
+    if (r.fala){
+      ultimaFala = r.fala.id;
+      falando = true;
+      prepararAnalise();
+      audio.src = `/api/mentor-agente/${CURSO}/audio/${r.fala.id}?t=${encodeURIComponent(TOKEN)}`;
+      try { await audio.play(); } catch { falando = false; }
+      audio.onended = audio.onerror = () => {
+        falando = false;
+        fetch(`/api/mentor-agente/${CURSO}/falou/${r.fala.id}?t=${encodeURIComponent(TOKEN)}`, { method: "POST" }).catch(() => {});
+      };
+    }
+  } catch {}
+}
+setInterval(buscarFala, 900);
 
 // Estado da animação
 let olhar = { x: 0, y: 0 }, alvo = { x: 0, y: 0 }, proximoOlhar = 0;
@@ -105,6 +142,9 @@ function quadro(agora){
   if (agora > proximaInclinacao){ alvoInclinacao = (Math.random() - .5) * 1.4; proximaInclinacao = agora + 3500 + Math.random() * 5000; }
   inclinacao += (alvoInclinacao - inclinacao) * .02;
 
+  if (falando && analisador){ analisador.getByteFrequencyData(dadosAudio); let soma = 0; for (let i = 2; i < 40; i++) soma += dadosAudio[i]; energia += ((soma / 38 / 255) - energia) * .35; }
+  else energia *= .9;
+
   // Fundo: a ilustração inteira (texto, anel e logotipo ficam parados)
   x.clearRect(0, 0, 1280, 720);
   x.drawImage(img, 0, 0, 1280, 720);
@@ -117,7 +157,7 @@ function quadro(agora){
   }
 
   // Personagem: respiração e leve inclinação, dentro do anel
-  const resp = Math.sin(t * 2 * Math.PI / 4.2);
+  const resp = Math.sin(t * 2 * Math.PI / 4.2) + (falando ? energia * 1.6 * Math.sin(t * 22) : 0);
   x.save();
   x.beginPath(); x.arc(CIRC.x, CIRC.y, CIRC.r, 0, Math.PI * 2); x.clip();
   x.translate(CIRC.x, CIRC.y + 200);
@@ -137,14 +177,22 @@ function quadro(agora){
   // Luz que corre pelo anel
   x.save();
   x.globalCompositeOperation = "lighter";
-  const ang = t * .55;
+  const ang = t * (falando ? 1.6 : pensandoVoz ? 1.1 : .55);
+  const forca = falando ? .5 + energia * 1.2 : pensandoVoz ? .35 : .22;
   for (let i = 0; i < 18; i++){
     const a0 = ang + i * .035;
-    x.strokeStyle = `rgba(255,214,170,${.22 * (1 - i / 18)})`;
+    x.strokeStyle = `rgba(255,214,170,${forca * (1 - i / 18)})`;
     x.lineWidth = 10; x.lineCap = "round";
     x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, a0, a0 + .04); x.stroke();
   }
   x.restore();
+
+    const el = document.getElementById("txt"), pt = document.getElementById("ponto");
+  const alvoTxt = falando ? "Falando" : pensandoVoz ? "Pensando na resposta" : null;
+  if (alvoTxt && el.textContent !== alvoTxt){ el.textContent = alvoTxt; el.style.opacity = 1; }
+  if (!alvoTxt && (el.textContent === "Falando" || el.textContent === "Pensando na resposta")) el.textContent = "Acompanhando a aula";
+  pt.style.background = falando ? "#E5662C" : pensandoVoz ? "#C9A24D" : "#6FBF73";
+  pt.style.boxShadow = `0 0 12px ${falando ? "#E5662C" : pensandoVoz ? "#C9A24D" : "#6FBF73"}`;
 
   requestAnimationFrame(quadro);
 }
@@ -155,6 +203,7 @@ const frases = ["Acompanhando a aula", "Acompanhando a aula", "De olho no chat",
 let iFrase = 0;
 setInterval(() => {
   const el = document.getElementById("txt");
+  if (falando || pensandoVoz) return;
   el.style.opacity = 0;
   setTimeout(() => { iFrase = (iFrase + 1) % frases.length; el.textContent = frases[iFrase]; el.style.opacity = 1; }, 600);
 }, 14000);
