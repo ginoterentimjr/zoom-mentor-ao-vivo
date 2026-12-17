@@ -326,6 +326,18 @@ async function buscarDropbox(env, consulta) {
   return linhas.join("\n");
 }
 
+// Baixa o texto de um arquivo do Dropbox (md, txt, csv), para anexar ao caderno de um curso.
+export async function baixarTextoDropbox(env, caminho) {
+  const tk = await acessoDropbox(env);
+  if (!tk) throw new Error("Dropbox não liberado");
+  const r = await fetch("https://content.dropboxapi.com/2/files/download", {
+    method: "POST",
+    headers: await cabecalhosDropbox(env, tk, { "Dropbox-API-Arg": argDropbox({ path: caminho }) }),
+  });
+  if (!r.ok) throw new Error(`Dropbox ${r.status} em ${caminho}`);
+  return await r.text();
+}
+
 // Lê uma página da web (links do chat ou pedidos na reunião), só endereços públicos.
 async function lerLink(url) {
   let u;

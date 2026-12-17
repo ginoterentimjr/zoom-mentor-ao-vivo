@@ -4,9 +4,9 @@
 
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 import { apiExterna } from "./reunioes.js";
-import { lerConfig as lerConfigDante, vozMp3 } from "./dante.js";
+import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.2";
+const VERSAO = "2.7.3";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1276,6 +1276,25 @@ async function api(request, env, ctx, url) {
       }
       await Promise.all([1, 2, 3, 4].map(trabalhador));
       return json({ ok: true, resultados });
+    }
+
+    // Anexa ao caderno arquivos de texto do Dropbox (transcrições, resumos, roteiros), cada um com um título.
+    if (acao === "/caderno/anexar" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const itens = Array.isArray(b.itens) ? b.itens.slice(0, 10) : [];
+      let caderno = curso.caderno || "";
+      const feitos = [];
+      for (const it of itens) {
+        const marca = `<!-- anexo: ${it.caminho} -->`;
+        if (caderno.includes(marca)) { feitos.push({ caminho: it.caminho, pulado: "já anexado" }); continue; }
+        const texto = (await baixarTextoDropbox(env, it.caminho)).replace(/\r/g, "").trim();
+        caderno += `\n\n${marca}\n# ${it.titulo || it.caminho}\n\n${it.nota ? it.nota + "\n\n" : ""}${texto}\n`;
+        feitos.push({ caminho: it.caminho, caracteres: texto.length });
+      }
+      if (caderno.length > 400000) return erro(`O caderno passaria de 400 mil caracteres (${caderno.length}).`);
+      await env.DB.prepare("UPDATE cursos SET caderno = ?, caderno_atualizado_em = ? WHERE id = ?").bind(caderno, agora(), id).run();
+      await registrarEvento(env, id, null, "caderno_atualizado", `${caderno.length} caracteres · anexos: ${feitos.map((f) => f.caminho.split("/").pop()).join(", ")}`);
+      return json({ ok: true, tamanho: caderno.length, feitos });
     }
 
     if (acao === "/caderno" && metodo === "PUT") {
