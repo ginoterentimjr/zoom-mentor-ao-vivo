@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.8";
+const VERSAO = "2.7.9";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -805,6 +805,8 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
   const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(sessaoId).first();
   const curso = sessao ? await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first() : null;
   if (!curso) return;
+  // Uma resposta interrompida (o Worker pode ser encerrado no meio) não pode travar as próximas.
+  await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = 'tempo esgotado' WHERE status = 'pensando' AND criada_em < ?").bind(new Date(Date.now() - 45000).toISOString()).run();
   const recente = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status = 'pensando'").bind(sessaoId).first();
   if (recente?.n) return; // já está pensando numa resposta
   const fala = await env.DB.prepare("SELECT * FROM aula_falas WHERE id = ?").bind(falaId).first();
@@ -873,6 +875,7 @@ async function apiMentorAgente(request, env, url) {
     const it = await env.DB.prepare("SELECT id, voz FROM mentor_falas WHERE curso_id = ? AND status = 'pronta' AND id > ? AND criada_em > ? ORDER BY id LIMIT 1")
       .bind(cursoId, depois, new Date(Date.now() - 10 * 60000).toISOString())
       .first();
+    await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = 'tempo esgotado' WHERE status = 'pensando' AND criada_em < ?").bind(new Date(Date.now() - 45000).toISOString()).run();
     const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE curso_id = ? AND status = 'pensando'").bind(cursoId).first();
     const limiteMao = new Date(Date.now() - 8 * 60000).toISOString();
     await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND criada_em <= ?").bind(cursoId, limiteMao).run();
