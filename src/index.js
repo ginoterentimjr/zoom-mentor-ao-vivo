@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.7";
+const VERSAO = "2.7.8";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1456,6 +1456,46 @@ async function api(request, env, ctx, url) {
       await env.DB.prepare("UPDATE sessoes SET status = 'encerrada', fim = COALESCE(fim, ?) WHERE id = ?").bind(agora(), id).run();
       await registrarEvento(env, sessao.curso_id, id, "robo_retirado", "painel");
       return json({ ok: true });
+    }
+
+    // Recupera perguntas que ficaram sem resposta por erro (por exemplo, limite da API): responde às N mais relevantes.
+    if (acao === "/recuperar" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const limite = Math.min(Number(b.limite) || 5, 8);
+      const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first();
+      const { results: erros } = await env.DB.prepare(
+        "SELECT * FROM mensagens WHERE sessao_id = ? AND decisao = 'erro' AND texto LIKE '%?%' ORDER BY id DESC LIMIT 25"
+      ).bind(id).all();
+      const vistos = new Set();
+      const prontas = [];
+      let avaliadas = 0;
+      for (const msg of erros || []) {
+        if (prontas.length >= limite || avaliadas >= 12) break;
+        const chave = String(msg.texto || "").toLowerCase().replace(/\W+/g, " ").trim();
+        if (vistos.has(chave) || ehNomeDoRobo(msg.autor, curso)) continue;
+        vistos.add(chave);
+        avaliadas++;
+        const { results: historico } = await env.DB.prepare(
+          "SELECT * FROM (SELECT * FROM mensagens WHERE sessao_id = ? AND id < ? ORDER BY id DESC LIMIT ?) ORDER BY id"
+        ).bind(id, msg.id, HISTORICO_CHAT).all();
+        let r;
+        try { r = await decidirEResponder(env, curso, historico, msg); } catch (e) { continue; }
+        await env.DB.prepare("UPDATE mensagens SET decisao = ?, motivo = ?, modelo = ?, tokens_entrada = ?, tokens_saida = ? WHERE id = ?")
+          .bind(r.decisao === "responder" ? "responder" : r.decisao, `Recuperada depois do limite da API. ${r.motivo || ""}`.slice(0, 500), r.modelo, r.tokensEntrada, r.tokensSaida, msg.id)
+          .run();
+        if (r.decisao === "responder" && r.resposta) prontas.push({ msg, resposta: r.resposta });
+      }
+      prontas.sort((x, y) => x.msg.id - y.msg.id);
+      for (const p of prontas) {
+        const nome = primeiroNome(p.msg.autor);
+        const curta = String(p.msg.texto || "").replace(/\s+/g, " ").trim().slice(0, 120);
+        const texto = `${nome ? nome + ", r" : "R"}espondendo à sua pergunta de antes ("${curta}"): ${p.resposta}`;
+        if (sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", texto).catch(() => {});
+        await env.DB.prepare("UPDATE mensagens SET resposta = ?, resposta_para = 'everyone', resposta_em = ? WHERE id = ?").bind(texto, agora(), p.msg.id).run();
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      await registrarEvento(env, sessao.curso_id, id, "perguntas_recuperadas", `${prontas.length} respondidas de ${avaliadas} avaliadas`);
+      return json({ ok: true, respondidas: prontas.length, avaliadas, perguntas: prontas.map((p) => p.msg.texto) });
     }
 
     if (acao === "/mensagens" && metodo === "GET") {
