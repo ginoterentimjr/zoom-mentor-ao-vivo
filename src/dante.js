@@ -685,6 +685,14 @@ export async function apiDante(request, env, ctx, url, origem) {
     });
   }
 
+  if (caminho === "/api/dante/testar" && metodo === "POST") {
+    // Conversa de teste, sem reunião: mostra o que o Dante diria.
+    const b = await request.json().catch(() => ({}));
+    const falsa = { id: 0, titulo: "Teste no painel", dossie: String(b.dossie || ""), base_viva: null };
+    const r = await pensarDante(env, falsa, { autor: b.autor || "Gino Terentim", origem: "voz", texto: String(b.texto || "") }, []);
+    return json({ ok: true, ...r });
+  }
+
   if (caminho === "/api/dante/config" && metodo === "PUT") {
     await gravarConfig(env, await request.json().catch(() => ({})));
     return json({ ok: true });

@@ -242,6 +242,9 @@ async function inicio() {
           <label class="rotulo" style="margin-top:10px">Entrar em (vazio = agora)</label><input class="campo" type="datetime-local" id="n-hora">
           <label class="rotulo" style="margin-top:10px">Dossiê da reunião</label><textarea class="campo" id="n-dossie" placeholder="Pauta, contexto, números e pendências que o Dante deve conhecer. Peça a Claude no chat para montar."></textarea>
           <div style="display:flex;margin-top:12px"><span class="espaco" style="flex:1"></span><button class="btn btn-ouro" id="n-ir">Colocar o Dante</button></div>
+          <label class="rotulo" style="margin-top:18px">Conversar com o Dante (teste, sem reunião)</label>
+          <div style="display:flex;gap:8px"><input class="campo" id="t-txt" placeholder="Dante, quais pendências estão comigo hoje?"><button class="btn" id="t-ir">Perguntar</button></div>
+          <div id="t-res" class="ajuda"></div>
         </div>
         <div class="cartao">
           <h3 style="margin-top:0">Reuniões</h3>
@@ -249,6 +252,13 @@ async function inicio() {
         </div>
       </div>`;
     alvo.querySelectorAll("[data-r]").forEach((el) => (el.onclick = () => (location.hash = `#/r/${el.dataset.r}`)));
+    $("#t-ir").onclick = async (ev) => {
+      ev.target.disabled = true; $("#t-res").textContent = "Pensando...";
+      try { const x = await chamar("/api/dante/testar", { method: "POST", body: JSON.stringify({ texto: $("#t-txt").value }) });
+        $("#t-res").innerHTML = `<div class="interv"><div class="v">🔊 ${esc(x.voz || "(em silêncio)")}</div>${x.chat ? `<div class="c">Chat: ${esc(x.chat)}</div>` : ""}${x.privado ? `<div class="pv">Só para você: ${esc(x.privado)}</div>` : ""}${x.aprendizado ? `<div class="p">Aprendizado proposto: ${esc(x.aprendizado)}</div>` : ""}</div>`;
+      } catch (e) { $("#t-res").textContent = e.message; }
+      ev.target.disabled = false;
+    };
     $("#n-ir").onclick = async (ev) => {
       ev.target.disabled = true;
       try {
