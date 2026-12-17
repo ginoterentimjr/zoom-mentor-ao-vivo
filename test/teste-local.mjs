@@ -43,9 +43,9 @@ globalThis.fetch = async (url, op = {}) => {
     const txt = JSON.parse(op.body).messages[0].content;
     return new Response(JSON.stringify({ model: "claude-haiku-5-5", content: [{ type: "text", text: /de SP|parab/i.test(txt) ? "SOCIAL" : "ANALISAR" }], usage: { input_tokens: 80, output_tokens: 2 } }), { status: 200 });
   }
-  if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "falar")) {
+  if (String(url).includes("api.anthropic.com") && /CHAMADO EM VOZ/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
     globalThis.pedidoMentorVoz = JSON.parse(op.body);
-    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "f1", name: "falar", input: { voz: "O principal insight para mim foi que o Scrum Master cuida da eficácia do time — e não das tarefas." } }], usage: {} }), { status: 200 });
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "text", text: "O principal insight para mim foi que o Scrum Master cuida da eficácia do time — e não das tarefas.\nPRIVADO: tudo certo por aqui." }], usage: {} }), { status: 200 });
   }
   if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "intervir")) {
     globalThis.avaliacoesAula = (globalThis.avaliacoesAula || 0) + 1;
