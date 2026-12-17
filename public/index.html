@@ -508,8 +508,9 @@ function cartaoMensagem(m) {
 
 // Auditoria
 function desenharAuditoria(alvo) {
-  const filtros = [["todas", "Todas"], ["responder", "Respondidas"], ["professor", "Para o professor"], ["ignorar", "Ignoradas"], ["modo_inativo", "Robô inativo"], ["erro", "Erros"]];
-  const lista = estado.mensagens.filter((m) => estado.filtro === "todas" ? m.decisao !== "do_robo" : m.decisao === estado.filtro);
+  const filtros = [["todas", "Todas"], ["responder", "Respondidas"], ["professor", "Para o professor"], ["ignorar", "Ignoradas"], ["privadas", "Privadas para o robô"], ["modo_inativo", "Robô inativo"], ["erro", "Erros"]];
+  const ehPrivada = (m) => m.destino && !/everyone|todos/i.test(m.destino);
+  const lista = estado.mensagens.filter((m) => estado.filtro === "todas" ? m.decisao !== "do_robo" : estado.filtro === "privadas" ? ehPrivada(m) && m.decisao !== "do_robo" : m.decisao === estado.filtro);
   alvo.innerHTML = `
     <div class="cartao" style="padding:0;margin-bottom:16px">
       <div class="tabela-rolagem" style="max-height:260px;border:none">

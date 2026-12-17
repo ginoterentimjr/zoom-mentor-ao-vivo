@@ -145,12 +145,14 @@ await chat("Bruno", "E o Scrum Master?", { momento });
 msgs = (await req(`/api/sessoes/${sessaoId}/mensagens`)).j.mensagens;
 assert.equal(msgs.filter((m) => m.texto === "E o Scrum Master?").length, 1);
 
-// Para o professor, com aviso
+// Para o professor: no chat aberto, o robô fica em silêncio
 proximaDecisao = { decisao: "professor", motivo: "certificado", resposta: "" };
+const envAntesProf = chamadas.filter((c) => c.url.includes("send_chat_message")).length;
 await chat("Carla Lima", "Quando sai o certificado?");
 msgs = (await req(`/api/sessoes/${sessaoId}/mensagens`)).j.mensagens;
 assert.equal(msgs.at(-1).decisao, "professor");
-assert.match(msgs.at(-1).resposta, /^Carla, boa pergunta! Vou deixar essa para o Gino/);
+assert.equal(msgs.at(-1).resposta, null);
+assert.equal(chamadas.filter((c) => c.url.includes("send_chat_message")).length, envAntesProf);
 
 // Ignorar
 proximaDecisao = { decisao: "ignorar", motivo: "cumprimento", resposta: "" };
@@ -250,8 +252,10 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
 {
   const { precisaDoModeloPrincipal } = await import("../src/index.js").then((m) => m._teste);
   const ok = (c, m) => { if (!c) { console.error("FALHOU:", m); process.exit(1); } };
-  ok(precisaDoModeloPrincipal({ texto: "O que é DCAP?" }), "pergunta com ? vai direto");
+  ok(!precisaDoModeloPrincipal({ texto: "O que é DCAP?" }), "pergunta comum passa pela triagem");
   ok(precisaDoModeloPrincipal({ texto: "mentor me explica o pdca" }), "menção ao mentor vai direto");
+  ok(precisaDoModeloPrincipal({ texto: "@Mentor Gino (IA) onde fica o material?" }), "@Mentor vai direto");
+  ok(!precisaDoModeloPrincipal({ texto: "Boa noite, Gino!" }), "cumprimento ao Gino passa pela triagem");
   ok(precisaDoModeloPrincipal({ texto: "oi", destino: "bot" }), "privada vai direto");
   ok(!precisaDoModeloPrincipal({ texto: "Boa noite, falando de SP" }), "cumprimento passa pela triagem");
   console.log("Triagem ok.");

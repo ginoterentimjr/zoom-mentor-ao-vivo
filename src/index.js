@@ -2,7 +2,7 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
-const VERSAO = "1.8.2";
+const VERSAO = "1.9.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -434,7 +434,7 @@ A cada mensagem você recebe a data e a hora de Brasília. Use-as com o roteiro 
 Para cada mensagem nova, escolha uma decisão:
 - "responder": a mensagem traz uma dúvida, um pedido de explicação ou uma pergunta sobre o conteúdo, e o caderno sustenta uma resposta correta. Também responda quando alguém chamar você pelo nome com uma pergunta de conteúdo.
   Também responda, em uma frase curta e cordial, quando a mensagem for dirigida a você (pelo seu nome, por "robô", "mentor", "assistente", "IA", ou em mensagem privada para você), mesmo que não seja dúvida de conteúdo: por exemplo, "você consegue me ler?" ou "oi, mentor". Nesses casos, confirme que está acompanhando o chat e diga que pode ajudar com dúvidas sobre o conteúdo do curso.
-- "ignorar": cumprimentos e agradecimentos para a turma, comentários, piadas, conversa entre participantes, respostas a perguntas do professor, avisos de áudio e vídeo, mensagens do professor que não são dirigidas a você.
+- "ignorar": cumprimentos e agradecimentos para a turma, comentários, opiniões, relatos, piadas, conversa entre participantes, respostas a perguntas que o professor fez em voz alta (mesmo com ponto de interrogação), perguntas aos colegas, avisos de áudio e vídeo, mensagens do professor que não são dirigidas a você. Na dúvida entre responder e ignorar, ignore: o robô só fala quando alguém de fato pediu uma resposta.
 - "professor": dúvida de conteúdo que o caderno não cobre com segurança, dúvida sobre avaliação, nota, certificado, prova, prazo, pagamento, inscrição, acesso, ou qualquer assunto pessoal, jurídico, trabalhista ou de saúde. Nesses casos, você não inventa.
 
 Como escrever a resposta (só quando a decisão for "responder"):
@@ -449,27 +449,27 @@ Como escrever a resposta (só quando a decisão for "responder"):
 Registre a sua decisão SEMPRE chamando a ferramenta "decidir", com a decisão, o motivo (uma frase curta para a auditoria) e a resposta (o texto para o chat, ou vazio quando não for responder).`;
 }
 
-// Triagem barata: um modelo leve, sem o caderno, separa as mensagens sociais (cumprimentos, de onde a
-// pessoa fala, respostas curtas de dinâmica, comentários sem pergunta) das que merecem o modelo principal.
-// Só marca como social quando tem certeza; na dúvida, ou se falhar, a mensagem segue para o modelo principal.
+// Triagem: um modelo leve, sem o caderno, olha a mensagem e o chat recente e decide se ela é uma
+// pergunta genuína que pede resposta. Só as perguntas genuínas (e as mensagens dirigidas ao robô)
+// chegam ao modelo principal. Isso evita respostas fora de contexto e reduz o custo da noite.
 const MODELO_TRIAGEM = "claude-haiku-5-5";
 function precisaDoModeloPrincipal(msg) {
   const t = String(msg.texto || "");
   if (msg.destino && !/everyone|todos/i.test(msg.destino)) return true; // privada ao robô
-  if (/\?/.test(t)) return true;
-  if (/\b(mentor|rob[oô]|\bia\b|agente|gino|professor|d[uú]vida|pergunta|explica|como|por ?que|qual|quando|onde|certificado|workbook|slides?|prova|psm|pspo|link|grava[cç][aã]o)\b/i.test(t)) return true;
+  if (/@?\b(mentor|rob[oô]|assistente)\b|\(ia\)|\bia\b\s*[,:?]/i.test(t)) return true; // chamou o robô
   return false;
 }
-async function triagem(env, msg) {
+async function triagem(env, msg, historico = []) {
+  const recentes = historico.slice(-6).map((m) => `${(m.autor || "Participante").split(" ")[0]}: ${String(m.texto || "").slice(0, 200)}`).join("\n");
   const corpo = {
     model: env.MODELO_TRIAGEM || MODELO_TRIAGEM,
-    max_tokens: 20,
+    max_tokens: 10,
     system:
-      "Você faz a triagem do chat de uma aula ao vivo de Scrum. Classifique a mensagem em uma palavra:\n" +
-      "SOCIAL: cumprimento, de onde a pessoa fala, agradecimento, elogio, risada, resposta curta a enquete ou dinâmica (número, letra, mito, fato, um nome de domínio), comentário que não pede nada e não afirma nada sobre o conteúdo.\n" +
-      "ANALISAR: qualquer dúvida, pedido, problema de acesso, afirmação sobre o conteúdo do curso (mesmo sem ponto de interrogação, porque pode estar errada), crítica, provocação ou mensagem dirigida ao robô.\n" +
-      "Na menor dúvida, responda ANALISAR. Responda só a palavra.",
-    messages: [{ role: "user", content: `Mensagem: ${String(msg.texto || "").slice(0, 600)}` }],
+      "Você faz a triagem do chat de uma aula ao vivo de Scrum, conduzida pelo professor Gino, que fala em voz alta e faz perguntas à turma. Um robô assistente responde no chat às dúvidas dos participantes. Decida se a MENSAGEM NOVA é uma pergunta genuína que o robô deve responder.\n" +
+      "PERGUNTA: a pessoa tem uma dúvida e espera resposta: sobre o conteúdo (Scrum, ágil, tipos de problema, PDCA, Cynefin, provas PSM e PSPO) ou sobre o curso (gravação, slides, material, workbook, certificado, presença, horários, PDUs).\n" +
+      "OUTRO: tudo o mais. Em especial: respostas às perguntas que o professor fez em voz alta (\"eu tenho\", \"primeira vez\", \"2027\", \"certa, errada e parcial\", opiniões e exemplos dados para a discussão, mesmo terminando com ponto de interrogação), cumprimentos, elogios, agradecimentos, relatos pessoais, comentários, piadas, conversa entre participantes, perguntas aos colegas (\"a imagem está embaçada para vocês também?\"), perguntas retóricas, reações e avisos.\n" +
+      "Responda só PERGUNTA ou OUTRO.",
+    messages: [{ role: "user", content: (recentes ? `Chat recente:\n${recentes}\n\n` : "") + `MENSAGEM NOVA de ${(msg.autor || "Participante").split(" ")[0]}: ${String(msg.texto || "").slice(0, 600)}` }],
   };
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -480,7 +480,7 @@ async function triagem(env, msg) {
   if (!resp.ok) return { social: false };
   const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim().toUpperCase();
   return {
-    social: /^SOCIAL\b/.test(texto),
+    social: /^OUTRO\b/.test(texto) || /^SOCIAL\b/.test(texto),
     modelo: dados.model || corpo.model,
     tokensEntrada: dados.usage?.input_tokens || 0,
     tokensSaida: dados.usage?.output_tokens || 0,
@@ -489,9 +489,9 @@ async function triagem(env, msg) {
 
 async function decidirEResponder(env, curso, historico, msg) {
   if (!precisaDoModeloPrincipal(msg)) {
-    const t = await triagem(env, msg).catch(() => ({ social: false }));
+    const t = await triagem(env, msg, historico).catch(() => ({ social: false }));
     if (t.social) {
-      return { decisao: "ignorar", motivo: "Triagem: mensagem social, sem dúvida nem afirmação sobre o conteúdo.", resposta: "", modelo: t.modelo, tokensEntrada: t.tokensEntrada, tokensSaida: t.tokensSaida, triagem: true };
+      return { decisao: "ignorar", motivo: "Triagem: não é uma pergunta que peça resposta do robô.", resposta: "", modelo: t.modelo, tokensEntrada: t.tokensEntrada, tokensSaida: t.tokensSaida, triagem: true };
     }
   }
   const linhas = historico
@@ -596,6 +596,7 @@ function mensagemTrivial(texto) {
   const t = String(texto || "").trim().toLowerCase().replace(/[!.\s]+$/g, "");
   if (!t) return true;
   if (/^\d{1,3}$/.test(t)) return true;
+  if (/^reagiu a /.test(t)) return true; // reações do Zoom
   if (/^[a-z]$/.test(t)) return true;
   if (/^(ok|okay|sim|não|nao|isso|verdade|mito|fato|top|show|massa|perfeito|kk+|rs+|ha(ha)+|obrigad[oa]|valeu|boa noite|bom dia|boa tarde|oi|olá|ola)$/.test(t)) return true;
   if (/^[\p{Extended_Pictographic}\s\u200d\ufe0f]+$/u.test(t)) return true;
@@ -627,9 +628,11 @@ async function processarMensagem(env, mensagemId) {
 
     if (r.decisao === "professor" && curso.avisar_professor) {
       const nome = primeiroNome(msg.autor);
+      // No chat aberto, o robô fica em silêncio e a pergunta aparece no painel para o professor.
+      // Em privado, avisa a pessoa, porque o professor não vê a mensagem.
       resposta = privada
         ? `${nome ? nome + ", boa" : "Boa"} pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.`
-        : `${nome ? nome + ", boa" : "Boa"} pergunta! Vou deixar essa para o Gino responder.`;
+        : "";
     }
 
     // Confere de novo o modo: o professor pode ter desligado o robô enquanto a Claude pensava.
@@ -926,7 +929,7 @@ async function api(request, env, ctx, url) {
       try {
         const r = await decidirEResponder(env, curso, [], msg);
         let resposta = r.resposta;
-        if (r.decisao === "professor" && curso.avisar_professor) resposta = msg.destino === "bot" ? `${primeiroNome(msg.autor)}, boa pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.` : `${primeiroNome(msg.autor)}, boa pergunta! Vou deixar essa para o Gino responder.`;
+        if (r.decisao === "professor" && curso.avisar_professor) resposta = msg.destino === "bot" ? `${primeiroNome(msg.autor)}, boa pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.` : "";
         return json({ ok: true, ...r, resposta, hora_simulada: horaBrasilia(msg.recebida_em, true) });
       } catch (e) {
         return erro(`Falha ao consultar a Claude. ${e.message}`, 502);
@@ -952,7 +955,7 @@ async function api(request, env, ctx, url) {
           try {
             const r = await decidirEResponder(env, curso, [], msg);
             let resposta = r.resposta;
-            if (r.decisao === "professor" && curso.avisar_professor) resposta = msg.destino === "bot" ? `${primeiroNome(msg.autor)}, boa pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.` : `${primeiroNome(msg.autor)}, boa pergunta! Vou deixar essa para o Gino responder.`;
+            if (r.decisao === "professor" && curso.avisar_professor) resposta = msg.destino === "bot" ? `${primeiroNome(msg.autor)}, boa pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.` : "";
             resultados[i] = { texto: msg.texto, hora: horaBrasilia(msg.recebida_em, true), privada: !!it.privada, decisao: r.decisao, motivo: r.motivo, resposta, tokens: r.tokensEntrada + r.tokensSaida };
           } catch (e) {
             resultados[i] = { texto: msg.texto, hora: horaBrasilia(msg.recebida_em, true), decisao: "erro", motivo: String(e.message || e).slice(0, 300), resposta: "" };
