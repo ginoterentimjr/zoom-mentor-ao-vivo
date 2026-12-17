@@ -373,7 +373,7 @@ async function inicio() {
             <label class="rotulo">ID da voz (ElevenLabs)</label><input class="campo" id="b-voz" value="${esc(c.voz_id)}">
             <label class="rotulo">Iniciativa própria</label>
             <label class="alternar"><input type="checkbox" id="b-proativo" ${c.proativo !== "nao" ? "checked" : ""}> Levantar a mão ou escrever no chat quando tiver algo a acrescentar</label>
-            <p class="ajuda">A cada minuto de conversa, ele avalia se tem um fato, uma pendência ou um documento que muda a discussão. Sem isso, fala só quando chamado.</p>
+            <p class="ajuda">Chamado, ele fala na hora. Sem ser chamado, a cada minuto de conversa ele avalia se tem um fato, uma pendência ou um documento que muda a discussão, ou uma pergunta que o ajude a conhecer a empresa (no máximo duas por reunião), e então levanta a mão. Desligado, fala só quando chamado.</p>
             <label class="rotulo">Mensagem de entrada no chat</label><textarea class="campo" id="b-apres" style="min-height:86px;font-size:14px" placeholder="${esc(d.apresentacao_padrao)}">${esc(c.apresentacao)}</textarea>
             <div class="linha-acoes"><span class="espaco"></span><button class="btn btn-tinta" id="b-salvar">Salvar</button></div>
           </div>
@@ -446,7 +446,7 @@ async function paginaReuniao(id) {
       ${r.status === "encerrada" ? `<button class="btn btn-tinta" id="ata">${r.ata ? "Refazer a ata" : "Gerar a ata"}</button>` : ""}
     </div>
     ${r.erro ? `<div class="aviso">${esc(r.erro)}</div>` : ""}
-    ${r.mao_ativa ? `<div class="faixa-mao"><span class="mao-ic">✋</span><div style="flex:1"><b>O Dante pediu a palavra</b><small>${esc(r.mao_tema || "")}. Para ele falar, alguém diz "Dante, pode falar".</small></div><button class="btn btn-pequeno" id="baixar">Baixar a mão</button></div>` : ""}
+    ${r.mao_ativa ? `<div class="faixa-mao"><span class="mao-ic">✋</span><div style="flex:1"><b>${r.mao_tipo === "pergunta" ? "O Dante tem uma pergunta" : "O Dante pediu a palavra"}</b><small>${esc(r.mao_tema || "")}. Para ele falar, alguém diz "Dante, ${r.mao_tipo === "pergunta" ? "pode perguntar" : "pode falar"}".</small></div><button class="btn btn-pequeno" id="baixar">Baixar a mão</button></div>` : ""}
     <div class="grade">
       <section class="cartao"><div class="sobrancelha">01 · Transcrição</div><h2>A conversa <em>ao vivo</em></h2>
         <div class="transcricao" id="transc" style="margin-top:12px">${d.falas.map((f) => `<div class="f ${/\bdant/i.test(f.texto) ? "chamado" : ""}"><span class="hora-f">${fmtHora(f.recebida_em)}</span><b>${esc(f.autor || "?")}</b>${f.origem === "chat" ? " <span class=\"hora-f\">(chat)</span>" : ""}: ${esc(f.texto)}</div>`).join("") || `<p class="vazio">Nada transcrito ainda.</p>`}</div>
