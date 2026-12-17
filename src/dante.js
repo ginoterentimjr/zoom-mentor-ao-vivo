@@ -242,6 +242,23 @@ async function acessoDropbox(env) {
   return tokenDropbox.valor;
 }
 
+// Dropbox de equipe: as pastas da empresa ficam na raiz da equipe, que precisa ir no cabeçalho de cada chamada.
+let raizDropbox = undefined;
+async function cabecalhosDropbox(env, tk, extra = {}) {
+  if (raizDropbox === undefined) {
+    raizDropbox = null;
+    const r = await fetch("https://api.dropboxapi.com/2/users/get_current_account", { method: "POST", headers: { authorization: `Bearer ${tk}` } });
+    if (r.ok) {
+      const c = await r.json().catch(() => ({}));
+      const raiz = c?.root_info?.root_namespace_id;
+      if (raiz && raiz !== c?.root_info?.home_namespace_id) raizDropbox = raiz;
+    }
+  }
+  const h = { authorization: `Bearer ${tk}`, ...extra };
+  if (raizDropbox) h["Dropbox-API-Path-Root"] = JSON.stringify({ ".tag": "root", root: raizDropbox });
+  return h;
+}
+
 function caminhoReservado(p) {
   return PASTAS_RESERVADAS.some((re) => re.test(p || ""));
 }
@@ -251,7 +268,7 @@ async function buscarDropbox(env, consulta) {
   if (!tk) return "A busca no Dropbox ainda não está liberada.";
   const resp = await fetch("https://api.dropboxapi.com/2/files/search_v2", {
     method: "POST",
-    headers: { authorization: `Bearer ${tk}`, "content-type": "application/json" },
+    headers: await cabecalhosDropbox(env, tk, { "content-type": "application/json" }),
     body: JSON.stringify({ query: String(consulta).slice(0, 200), options: { max_results: 12, file_status: "active", filename_only: false } }),
   });
   const d = await resp.json().catch(() => ({}));
@@ -269,7 +286,7 @@ async function buscarDropbox(env, consulta) {
     if (lidos < 3 && /\.(md|txt|csv)$/i.test(m.path_display) && (m.size || 0) < 400000) {
       const r = await fetch("https://content.dropboxapi.com/2/files/download", {
         method: "POST",
-        headers: { authorization: `Bearer ${tk}`, "Dropbox-API-Arg": argDropbox({ path: m.path_lower }) },
+        headers: await cabecalhosDropbox(env, tk, { "Dropbox-API-Arg": argDropbox({ path: m.path_lower }) }),
       });
       if (r.ok) {
         const texto = await r.text();
@@ -290,7 +307,7 @@ async function baseViva(env, reuniao, cfg) {
   for (const caminho of String(cfg.base_arquivos || "").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 8)) {
     const r = await fetch("https://content.dropboxapi.com/2/files/download", {
       method: "POST",
-      headers: { authorization: `Bearer ${tk}`, "Dropbox-API-Arg": argDropbox({ path: caminho }) },
+      headers: await cabecalhosDropbox(env, tk, { "Dropbox-API-Arg": argDropbox({ path: caminho }) }),
     });
     if (r.ok) partes.push(`### Arquivo: ${caminho}\n\n${(await r.text()).slice(0, 150000)}`);
   }
@@ -305,11 +322,10 @@ async function gravarNoDropbox(env, caminho, texto) {
   if (!tk) return false;
   const r = await fetch("https://content.dropboxapi.com/2/files/upload", {
     method: "POST",
-    headers: {
-      authorization: `Bearer ${tk}`,
+    headers: await cabecalhosDropbox(env, tk, {
       "content-type": "application/octet-stream",
       "Dropbox-API-Arg": argDropbox({ path: caminho, mode: "add", autorename: true, mute: true }),
-    },
+    }),
     body: new TextEncoder().encode(texto),
   });
   return r.ok;
@@ -720,6 +736,7 @@ export async function apiDante(request, env, ctx, url, origem) {
     await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES ('dropbox_refresh', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor").bind(d.refresh_token).run();
     await env.DB.prepare("DELETE FROM dante_config WHERE chave = 'dropbox_estado'").run();
     tokenDropbox = null;
+    raizDropbox = undefined;
     return new Response(null, { status: 302, headers: { location: "/dante/#/" } });
   }
 
