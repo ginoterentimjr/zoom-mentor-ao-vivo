@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.3";
+const VERSAO = "2.7.4";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1279,7 +1279,7 @@ async function api(request, env, ctx, url) {
     }
 
     // Anexa ao caderno arquivos de texto do Dropbox (transcrições, resumos, roteiros), cada um com um título.
-    if (acao === "/caderno/anexar" && metodo === "POST") {
+    if (acao === "/anexar_caderno" && metodo === "POST") {
       const b = await request.json().catch(() => ({}));
       const itens = Array.isArray(b.itens) ? b.itens.slice(0, 10) : [];
       let caderno = curso.caderno || "";
