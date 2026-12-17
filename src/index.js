@@ -5,7 +5,7 @@
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 import { apiExterna } from "./reunioes.js";
 
-const VERSAO = "2.4.2";
+const VERSAO = "2.5.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa

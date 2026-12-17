@@ -7,7 +7,7 @@
 // e /api/dante-agente/* (a página do avatar, autenticada pelo token da reunião).
 
 import { lerAgenda } from "./agenda.js";
-import { publicarReuniaoNoDropbox, prepararAgendamentos, listarReunioes, pesquisarReunioes, detalheReuniao, arquivoDaReuniao, gerarChaveExterna } from "./reunioes.js";
+import { publicarReuniaoNoDropbox, prepararAgendamentos, lembrarReunioes, listarReunioes, pesquisarReunioes, detalheReuniao, arquivoDaReuniao, gerarChaveExterna } from "./reunioes.js";
 import { json, erro, agora, horaBrasilia, recall, enviarNoChat, limparTexto, statusDoCodigo, sha256Hex, bytesParaBase64Url } from "./index.js";
 
 export const NOME_DANTE = "Dante (IA)";
@@ -326,6 +326,27 @@ async function buscarDropbox(env, consulta) {
   return linhas.join("\n");
 }
 
+// Lê uma página da web (links do chat ou pedidos na reunião), só endereços públicos.
+async function lerLink(url) {
+  let u;
+  try { u = new URL(String(url || "").trim()); } catch { return "Link inválido."; }
+  if (!/^https?:$/.test(u.protocol)) return "Só leio links http ou https.";
+  if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|\[?::1)/i.test(u.hostname)) return "Endereço interno: não leio.";
+  try {
+    const r = await fetch(u.toString(), { headers: { "user-agent": "Mozilla/5.0 (Dante, assistente de reuniões)", accept: "text/html,application/json,text/plain,*/*" }, redirect: "follow", signal: AbortSignal.timeout(12000) });
+    if (!r.ok) return `A página respondeu ${r.status}.`;
+    const tipo = r.headers.get("content-type") || "";
+    if (!/text|json|xml/.test(tipo)) return `O link é um arquivo (${tipo || "tipo desconhecido"}), não uma página de texto.`;
+    let t = (await r.text()).slice(0, 600000);
+    const titulo = (t.match(/<title[^>]*>([^<]*)<\/title>/i) || [])[1] || "";
+    t = t.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ")
+      .replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ").trim();
+    return `${titulo ? `Título: ${titulo.trim()}\n` : ""}${t.slice(0, 12000)}`;
+  } catch (e) {
+    return `Não consegui abrir o link (${e.name === "TimeoutError" ? "demorou demais" : e.message || e}).`;
+  }
+}
+
 // Documento pedido na reunião: link temporário do Dropbox (4 horas), sem mudar o compartilhamento do arquivo.
 async function enviarDocumento(env, alvo, caminho, para) {
   const p = String(caminho || "").trim();
@@ -400,6 +421,8 @@ Como você responde:
 - "privado": opcional. O que só o Gino deve saber: alerta, informação sigilosa, sugestão de condução, algo que não convém dizer na frente dos outros. Vai só para ele, no chat privado.
 - "aprendizado": opcional. Quando o Gino ensinar algo para o futuro ("Dante, da próxima vez...", "lembre que...", "anota que..."), escreva a lição em uma frase. Ela fica pendente até o Gino aprovar no painel.
 - Se o chamado não pedir nada (por exemplo, alguém só citou seu nome), deixe "voz" vazia.
+- Quando alguém mandar um link no chat ou pedir que você veja uma página, leia com "ler_link" antes de responder.
+- Para lembrar o que foi dito ou decidido em reuniões anteriores, use "buscar_reunioes" e cite a data.
 
 Limites que você nunca ultrapassa:
 - Não revela informação sigilosa (pasta Administrativo, salários, contratos, valores de propostas, pagamentos e finanças do Gino, dados pessoais, questões trabalhistas) em voz nem no chat. Se for útil ao Gino, mande só no privado.
@@ -411,7 +434,18 @@ Limites que você nunca ultrapassa:
 Quando chamado, você simplesmente fala, como um colega educado: não levanta a mão para responder a quem lhe dirigiu a palavra.
 
 Contribuição por iniciativa própria (quando a mensagem pedir uma AVALIAÇÃO):
-- Ninguém chamou você. Como um colaborador civilizado numa reunião, você não interrompe: quando tem algo que realmente acrescenta, ou uma pergunta, levanta a mão e espera que lhe deem a palavra. A régua é alta: um fato concreto da base, do dossiê ou do Dropbox que muda a conversa (uma pendência, uma decisão anterior, um prazo, um número, um documento que já existe, uma contradição com o que foi dito, um risco). Resumo, opinião genérica, elogio, repetição do que já foi dito ou algo que a pessoa certa na reunião já sabe ficam de fora. Na maior parte das avaliações, a resposta certa é "nada".
+- Ninguém chamou você. Você é proativo, como o melhor conselheiro da empresa sentado à mesa, e é civilizado: não interrompe, levanta a mão e espera que lhe deem a palavra.
+- O que você observa o tempo todo:
+  1. Informação errada: um número, prazo, nome, decisão ou fato que contradiz a base, o dossiê, uma reunião anterior ou um documento. Se ninguém corrigiu, você corrige, com a evidência (de onde vem o dado certo).
+  2. Direção errada: se o grupo caminha para uma decisão que você sabe que contraria um fato, uma decisão anterior ou um risco conhecido, você não deixa seguir sem dizer, com respeito e com a evidência.
+  3. Conflitos: entre o que se combina agora e o que já foi combinado, entre agendas, entre prioridades, entre pessoas. Aponte o conflito de fato e, quando a tensão entre pessoas for desnecessária, ajude a pacificar: reconheça os dois lados e traga o ponto em comum.
+  4. Impasse: quando a conversa trava entre duas opções, proponha uma terceira, concreta.
+  5. Memória: relembre o que já foi conversado ou decidido sobre o assunto (use "buscar_reunioes"), com a data.
+  6. Lacunas: pontos importantes que ninguém tratou (responsável, prazo, custo, risco, quem precisa ser avisado).
+  7. Ajuda prática: uma técnica (por exemplo, matriz de priorização, pré-mortem, 5 porquês, DCAP), um recurso, um documento ou um link que destrava a conversa.
+  8. Pauta: perto do fim, confira a pauta do dossiê e diga o que ficou sem tratar.
+- A régua é alta: só se manifeste com algo concreto e útil. Resumo, opinião genérica, elogio, repetição do que já foi dito ou algo que a pessoa certa na reunião já sabe ficam de fora. Na maior parte das avaliações, a resposta certa é "nada". Correção de informação errada e risco de direção errada têm prioridade sobre o resto.
+- Antes de afirmar, confira: use "buscar_dropbox", "buscar_reunioes" ou "ler_link" quando precisar da evidência.
 - "chat": quando a contribuição é pontual e não precisa ser falada nem discutida (um nome de arquivo, uma data, um número, um link). Ela vai direto para o chat de todos.
 - "mao": quando vale ser dita e conversada. Escreva em "tema" o assunto em poucas palavras e em "voz" o que você dirá quando lhe derem a palavra.
 - "pergunta": você levanta a mão para perguntar algo que o ajude a entender a empresa, um cliente, uma decisão ou a forma de trabalhar do Gino, e assim aconselhar melhor nas próximas reuniões. Só pergunte o que não está na base, no dossiê nem nos aprendizados, quando a resposta for útil por muito tempo e quando a conversa tiver espaço (nunca no meio de uma decisão). No máximo duas perguntas por reunião. Escreva em "tema" o assunto e em "voz" a pergunta, curta e cordial.
@@ -488,6 +522,16 @@ const FERRAMENTAS_DANTE = [
     },
   },
   {
+    name: "buscar_reunioes",
+    description: "Procura nas reuniões anteriores que o Dante acompanhou: devolve as reuniões e os trechos em que o assunto apareceu, com data e quem falou.",
+    input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] },
+  },
+  {
+    name: "ler_link",
+    description: "Lê o texto de uma página da web ou de um link compartilhado na reunião (http ou https).",
+    input_schema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
+  },
+  {
     name: "buscar_dropbox",
     description: "Busca arquivos no Dropbox da empresa pelo nome e pelo conteúdo e devolve os caminhos e o início dos arquivos de texto. A pasta Administrativo fica de fora.",
     input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] },
@@ -534,16 +578,21 @@ async function rodarDante(env, sistema, texto, ferramentaFinal, alvo = null) {
     if (final) return { entrada: final.input || {}, modelo, tokensEntrada, tokensSaida };
     const buscas = blocos.filter((b) => b.type === "tool_use" && b.name === "buscar_dropbox");
     const envios = blocos.filter((b) => b.type === "tool_use" && b.name === "enviar_documento");
-    if (!buscas.length && !envios.length) {
+    const outrasBuscas = blocos.filter((b) => b.type === "tool_use" && ["buscar_reunioes", "ler_link"].includes(b.name));
+    if (!buscas.length && !envios.length && !outrasBuscas.length) {
       const solto = blocos.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
       return { entrada: null, texto: solto, modelo, tokensEntrada, tokensSaida };
     }
     mensagens.push({ role: "assistant", content: blocos });
     const resultados = [];
     for (const b of buscas) resultados.push({ type: "tool_result", tool_use_id: b.id, content: await buscarDropbox(env, b.input?.consulta || "") });
+    for (const b of outrasBuscas) {
+      const conteudo = b.name === "ler_link" ? await lerLink(b.input?.url) : await lembrarReunioes(env, b.input?.consulta || "", alvo?.id);
+      resultados.push({ type: "tool_result", tool_use_id: b.id, content: conteudo });
+    }
     for (const b of envios) resultados.push({ type: "tool_result", tool_use_id: b.id, content: await enviarDocumento(env, alvo, b.input?.caminho, b.input?.para).catch((e) => `Falhou: ${e.message || e}`) });
     // Outras ferramentas chamadas no mesmo turno recebem um retorno vazio.
-    for (const b of blocos.filter((x) => x.type === "tool_use" && !["buscar_dropbox", "enviar_documento"].includes(x.name))) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
+    for (const b of blocos.filter((x) => x.type === "tool_use" && !["buscar_dropbox", "enviar_documento", "buscar_reunioes", "ler_link"].includes(x.name))) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
     mensagens.push({ role: "user", content: resultados });
   }
   return { entrada: null, texto: "", modelo, tokensEntrada, tokensSaida };
@@ -584,7 +633,9 @@ export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
 }
 
 // A cada minuto de conversa nova, o Dante avalia se tem algo a acrescentar (mão levantada ou nota no chat).
-export async function avaliarContribuicao(env, reuniaoId) {
+const RE_ENCERRAMENTO = /\b(vamos encerrar|encerrando|para encerrar|pra encerrar|por hoje e isso|por hoje é isso|finalizando|obrigad[oa] a todos|ate a proxima|até a próxima|tchau|bom fim de semana|boa tarde a todos|boa noite a todos)\b/i;
+
+export async function avaliarContribuicao(env, reuniaoId, { encerramento = false } = {}) {
   const agoraMs = Date.now();
   // Reserva a avaliação (só uma por vez, no máximo uma por minuto e só com conversa nova suficiente).
   const reserva = await env.DB.prepare(
@@ -596,7 +647,7 @@ export async function avaliarContribuicao(env, reuniaoId) {
        AND (SELECT COUNT(*) FROM dante_falas WHERE reuniao_id = ? AND origem = 'voz' AND id > COALESCE(avaliado_ate, 0)) >= ?
        AND NOT EXISTS (SELECT 1 FROM dante_intervencoes WHERE reuniao_id = ? AND status IN ('pensando', 'pronta'))`
   )
-    .bind(agoraMs, reuniaoId, reuniaoId, agoraMs - AVALIAR_A_CADA_MS, agoraMs - PAUSA_DEPOIS_DE_CONTRIBUIR_MS, agoraMs - MAO_EXPIRA_MS, reuniaoId, FALAS_NOVAS_MINIMAS, reuniaoId)
+    .bind(agoraMs, reuniaoId, reuniaoId, agoraMs - (encerramento ? 20000 : AVALIAR_A_CADA_MS), agoraMs - (encerramento ? 60000 : PAUSA_DEPOIS_DE_CONTRIBUIR_MS), agoraMs - MAO_EXPIRA_MS, reuniaoId, encerramento ? 1 : FALAS_NOVAS_MINIMAS, reuniaoId)
     .run();
   if (!reserva.meta?.changes) return null;
   const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(reuniaoId).first();
@@ -616,7 +667,9 @@ export async function avaliarContribuicao(env, reuniaoId) {
     `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
     `Transcrição recente da reunião:\n${(recentes || []).map(linhaFala).join("\n")}\n\n` +
     `O que você já disse ou sinalizou nesta reunião:\n${jaDito || "(nada ainda)"}\n\n` +
-    `AVALIAÇÃO: ninguém chamou você. Você tem algo que realmente acrescenta à conversa agora? Registre pela ferramenta "contribuir" (na dúvida, "nada").`;
+    `Início da reunião: ${reuniao.inicio ? horaBrasilia(reuniao.inicio, true) : "?"}.\n\n` +
+    (encerramento ? `A reunião parece estar terminando. Confira a pauta do dossiê e o que foi combinado: se ficou item sem tratar, encaminhamento sem responsável ou sem prazo, levante a mão agora.\n\n` : "") +
+    `AVALIAÇÃO: ninguém chamou você. Você tem algo que realmente acrescenta à conversa agora (correção com evidência, conflito, direção errada, terceira opção, memória de reunião anterior, lacuna, técnica ou recurso, pauta)? Registre pela ferramenta "contribuir" (na dúvida, "nada").`;
   let r;
   try {
     r = await rodarDante(env, sistema, texto, "contribuir");
@@ -787,8 +840,9 @@ export async function webhookDante(request, env, ctx, url) {
   const privadaAoDante = origem === "chat" && destino && !/everyone|todos/i.test(destino);
   if (nova && falaId && (chamouDante(texto, cfg.nome_robo) || privadaAoDante)) {
     ctx.waitUntil(atenderChamado(env, reuniao.id, falaId));
-  } else if (nova && falaId && origem === "voz" && cfg.proativo !== "nao") {
-    ctx.waitUntil(avaliarContribuicao(env, reuniao.id).catch(() => {}));
+  } else if (nova && falaId && cfg.proativo !== "nao" && (origem === "voz" || /https?:\/\//.test(texto))) {
+    const encerramento = RE_ENCERRAMENTO.test(texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || RE_ENCERRAMENTO.test(texto);
+    ctx.waitUntil(avaliarContribuicao(env, reuniao.id, { encerramento }).catch(() => {}));
   }
   return json({ ok: true });
 }

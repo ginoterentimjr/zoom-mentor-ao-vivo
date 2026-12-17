@@ -90,6 +90,16 @@ export async function detalheReuniao(env, id, { comTranscricao = true } = {}) {
   };
 }
 
+// Memória ao vivo: o que já se falou sobre um assunto em outras reuniões.
+export async function lembrarReunioes(env, consulta, excetoId = null) {
+  const reunioes = (await listarReunioes(env, { q: consulta, limite: 8 })).filter((r) => r.id !== excetoId);
+  const trechos = (await buscarTrechos(env, consulta)).filter((f) => f.reuniao_id !== excetoId).slice(0, 25);
+  if (!reunioes.length && !trechos.length) return "Nada sobre isso nas reuniões anteriores.";
+  const a = reunioes.map((r) => `#${r.id} · ${horaBrasilia(r.inicio || r.criada_em, true)} · ${r.titulo} · ${r.resumo || "(sem ata)"}`);
+  const b = trechos.map((f) => `#${f.reuniao_id} [${horaBrasilia(f.recebida_em, true)}] ${f.autor || "?"}: ${f.texto}`);
+  return [a.length ? `Reuniões:\n${a.join("\n")}` : "", b.length ? `Trechos:\n${b.join("\n")}` : ""].filter(Boolean).join("\n\n").slice(0, 15000);
+}
+
 // ---------------------------------------------------------------------------
 // Pergunte às reuniões (IA)
 // ---------------------------------------------------------------------------
