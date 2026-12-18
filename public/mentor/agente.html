@@ -57,16 +57,17 @@ let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
 // o mentor prepara a fala e verde, piscando, nos segundos antes de ele começar a falar.
 let sinal = null, preRoll = false, contagemInicio = 0;
 const pedidosGerar = new Set();
-// Contagem antes de falar (voz e atalho): âmbar enquanto prepara; fala pronta → 3 azul, 2 roxo, 1 branco piscando ("pare de falar").
+// Contagem antes de falar (voz e atalho): âmbar enquanto prepara; fala pronta → laranja, vermelho e roxo firme no último segundo ("pare de falar").
 const ANTECEDENCIA = 3000;
 function corDoSinal(){
   if (sinal !== "contagem") return { cor: "255,176,48", resto: 1, piscar: .5 + .3 * (Math.sin(performance.now() / 1000 * 2.6) * .5 + .5) };
   const resto = Math.max(0, ANTECEDENCIA - (Date.now() - contagemInicio));
-  // 3 azul, 2 roxo, 1 branco piscando forte: bem diferentes do âmbar da preparação.
+  // Transição gradual laranja → vermelho → roxo; no último segundo, roxo firme (sem piscar) e anel mais grosso.
   const ultimo = resto <= 1000;
-  const cor = resto > 2000 ? "40,150,255" : !ultimo ? "190,80,255" : "255,255,255";
-  const piscar = ultimo ? (Math.floor(performance.now() / 120) % 2 ? 1 : .35) : .85 + .15 * Math.abs(Math.sin(performance.now() / 1000 * 5));
-  return { cor, resto: resto / ANTECEDENCIA, piscar, ultimo };
+  const mistura = (a, b, k) => a.map((v, i) => Math.round(v + (b[i] - v) * k)).join(",");
+  const LARANJA = [255, 150, 40], VERMELHO = [235, 50, 60], ROXO = [170, 70, 255];
+  const cor = ultimo ? ROXO.join(",") : resto > 2000 ? mistura(LARANJA, VERMELHO, (3000 - resto) / 1000) : mistura(VERMELHO, ROXO, (2000 - resto) / 1000);
+  return { cor, resto: resto / ANTECEDENCIA, piscar: ultimo ? 1 : .9, ultimo };
 }
 const audio = document.getElementById("voz");
 function prepararAnalise(){} // o áudio toca direto, como no Dante (sem AudioContext, que pode ficar mudo)
