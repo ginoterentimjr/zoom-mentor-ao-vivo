@@ -663,10 +663,19 @@ export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
       `Se a pessoa está lhe dando a palavra ("pode falar", "diga", "qual a sua pergunta"), faça isso agora, atualizado pelo que foi dito desde então, e marque "usou_a_mao". ` +
       `Se pediram para baixar a mão ou disseram que não é o momento, deixe "voz" vazia e marque "usou_a_mao". Se o chamado é sobre outro assunto, responda ao chamado e não marque "usou_a_mao": a mão continua levantada.`
     : "";
+  const { results: ditas } = await env.DB.prepare(
+    "SELECT voz, chat FROM dante_intervencoes WHERE reuniao_id = ? AND status IN ('falada', 'pronta', 'sem_voz') AND (voz IS NOT NULL OR chat IS NOT NULL) ORDER BY id DESC LIMIT 10"
+  ).bind(reuniao.id).all();
+  const jaDisse = (ditas || []).reverse().map((d) => `- ${[d.voz, d.chat].filter(Boolean).join(" | ").slice(0, 400)}`).join("\n");
+  const soChat = gatilho.soChat
+    ? `\n\nA pessoa pediu que você NÃO responda por voz. Responda só no "chat", em uma linha curta (por exemplo, "Ok, anotado."), e deixe "voz" vazia.`
+    : "";
   const texto =
     `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
     `Transcrição recente da reunião:\n${conversa || "(nada ainda)"}\n\n` +
-    `CHAMADO para você, de ${gatilho.autor || "um participante"}${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}${mao}\n\n` +
+    `O que você já disse nesta reunião:\n${jaDisse || "(nada ainda)"}\n` +
+    `Não repita o que já disse nem confirme de novo o que já anotou: fale só o que é novo nesta resposta, em uma ou duas frases. Quando for apenas registrar algo, basta "Anotado." seguido do item novo, sem listar o que veio antes.\n\n` +
+    `CHAMADO para você, de ${gatilho.autor || "um participante"}${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}${mao}${soChat}\n\n` +
     `Responda pela ferramenta "responder".`;
   const r = await rodarDante(env, sistema, texto, "responder", reuniao);
   if (!r.entrada) {
@@ -811,9 +820,11 @@ async function atenderChamado(env, reuniaoId, falaId) {
     .run();
   const intId = ins.meta?.last_row_id;
   try {
-    const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta }, recentes || []);
+    // "Não precisa responder por voz", "responde no chat", "só anota": resposta curta, só no chat.
+    const soChat = fala.origem !== "chat" && pedeSoChat(pergunta);
+    const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta, soChat }, recentes || []);
     // Responde pelo mesmo canal em que foi chamado: chat com chat, voz com voz.
-    if (fala.origem === "chat") {
+    if (fala.origem === "chat" || soChat) {
       if (!r.chat && r.voz) r.chat = r.voz;
       r.voz = "";
     } else if (r.chat && !/https?:\/\/|\.(pdf|docx?|xlsx?|pptx?|csv|md)\b/i.test(r.chat)) {
@@ -844,6 +855,11 @@ async function atenderChamado(env, reuniaoId, falaId) {
   }
 }
 
+export function pedeSoChat(texto) {
+  const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/\s+/g, " ");
+  return /\b(nao (precisa|precisas|tem que|e preciso)( me)? (responder|falar|dizer)|nao (me )?respond\w*|nao fal\w* nada|sem (me )?responder|(responde|responda|escreve|escreva|manda|mande|coloca|coloque)\w* (so )?(pelo|no) chat|so (no|pelo) chat|nao precisa (de )?resposta|so (anota|anote|registra|registre))\b/.test(t);
+}
+
 // "Mentor, pare" / "Dante, chega" / "pode parar, Dante": pedido para calar na hora.
 export function pedeParar(texto, nomeRe) {
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -864,7 +880,15 @@ export function chamouDante(texto, nome = "Dante") {
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const n = base.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   if (n === "dante") {
-    if (/\b(dante|danti|dantes|dant|dantchi|dandi|dantee)\b/.test(t)) return true;
+    const tt = t.replace(/\s+/g, " ").trim();
+    const nomes = "(dante|danti|dantes|dant|dantchi|dandi|dantee)";
+    // Falar DO Dante ("leve o Dante", "você e o Dante", "pro Dante") não é chamá-lo: só vale o vocativo.
+    const ocorrencias = [...tt.matchAll(new RegExp(`\\b${nomes}\\b`, "g"))];
+    if (ocorrencias.length) {
+      const terceira = /\b(o|do|ao|pro|pelo|no|com|que|e|para|pra|seu|nosso|um|esse|este)\s*$/;
+      if (ocorrencias.some((m) => !terceira.test(tt.slice(0, m.index).trim()))) return true;
+      return false;
+    }
     // A transcrição às vezes ouve "Dani" ou "Danny": vale quando vem depois de um cumprimento ou abre a frase.
     return /(^|\b(ei|oi|ola|hey|e ai|eai|alo)\b[\s,!.]*)(dani|danny|dany|danni)\b/.test(t.replace(/\s+/g, " ").trim());
   }
