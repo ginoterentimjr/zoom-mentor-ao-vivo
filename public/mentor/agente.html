@@ -66,7 +66,10 @@ function corDoSinal(){
   const ultimo = resto <= 1000;
   const mistura = (a, b, k) => a.map((v, i) => Math.round(v + (b[i] - v) * k)).join(",");
   const LARANJA = [255, 150, 40], VERMELHO = [235, 50, 60], ROXO = [170, 70, 255];
-  const cor = ultimo ? ROXO.join(",") : resto > 2000 ? mistura(LARANJA, VERMELHO, (3000 - resto) / 1000) : mistura(VERMELHO, ROXO, (2000 - resto) / 1000);
+  // Degradê contínuo: âmbar → laranja → vermelho → roxo (o último segundo já é todo roxo).
+  const AMBAR = [255, 176, 48];
+  const k = (ANTECEDENCIA - resto) / (ANTECEDENCIA - 1000); // 0 → 1 até faltar 1 s
+  const cor = ultimo ? ROXO.join(",") : k < .33 ? mistura(AMBAR, LARANJA, k / .33) : k < .66 ? mistura(LARANJA, VERMELHO, (k - .33) / .33) : mistura(VERMELHO, ROXO, (k - .66) / .34);
   return { cor, resto: resto / ANTECEDENCIA, piscar: ultimo ? 1 : .9, ultimo };
 }
 const audio = document.getElementById("voz");
@@ -271,13 +274,11 @@ function quadro(agora){
   const { cor: corSinal, resto, piscar: pis, ultimo } = corDoSinal();
   if (sinal){
     x.globalCompositeOperation = "source-over";
-    if (sinal === "contagem"){
-      x.strokeStyle = `rgba(${corSinal},.22)`; x.lineWidth = 14;
-      x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, 0, 6.283); x.stroke();
-    }
-    x.shadowColor = `rgba(${corSinal},${pis})`; x.shadowBlur = ultimo ? 70 : 40;
-    x.strokeStyle = `rgba(${corSinal},${pis})`; x.lineWidth = ultimo ? 26 : 16; x.lineCap = "round";
-    x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, -Math.PI / 2, -Math.PI / 2 + 6.283 * (sinal === "contagem" ? Math.max(.02, resto) : 1)); x.stroke();
+    // Anel inteiro na cor do momento, sutil; a luz continua girando no sentido horário por cima.
+    const alfa = ultimo ? .75 : .5 * pis + .1;
+    x.shadowColor = `rgba(${corSinal},${alfa})`; x.shadowBlur = ultimo ? 36 : 24;
+    x.strokeStyle = `rgba(${corSinal},${alfa})`; x.lineWidth = ultimo ? 14 : 11; x.lineCap = "round";
+    x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, 0, 6.283); x.stroke();
     x.shadowBlur = 0;
     x.globalCompositeOperation = "lighter";
   }
