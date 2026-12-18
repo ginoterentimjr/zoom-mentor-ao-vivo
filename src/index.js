@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.10.1";
+const VERSAO = "2.10.2";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1089,7 +1089,10 @@ async function apiAtalho(request, env, ctx, url) {
   const [, , cursoTxt, comando] = url.pathname.split("/");
   const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(Number(cursoTxt)).first();
   if (!curso?.token_atalho || url.searchParams.get("k") !== curso.token_atalho) return erro("não autorizado", 401);
-  const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(curso.id).first();
+  // As teclas são do professor: valem para o mentor que estiver numa reunião agora, de qualquer curso
+  // (primeiro o curso dos endereços; se ele não estiver ao vivo, a reunião ao vivo mais recente).
+  const sessao = (await env.DB.prepare("SELECT * FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(curso.id).first())
+    || (await env.DB.prepare("SELECT * FROM sessoes WHERE status = 'ao_vivo' ORDER BY id DESC LIMIT 1").first());
   if (!sessao) {
     // Fora da aula, o toque vale como teste: fica registrado qual comando a tecla chamou.
     const rot = comando === "pare" ? "Parar" : ATALHOS[comando]?.rotulo;
@@ -1105,7 +1108,7 @@ async function apiAtalho(request, env, ctx, url) {
     .bind(sessao.id, new Date(Date.now() - 45000).toISOString(), new Date(Date.now() - 3 * 60000).toISOString()).first();
   if (ocupado?.n) return json({ ok: false, estado: "ocupado", mensagem: "O mentor já está preparando ou dando uma fala." });
   ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, null, { comando }).catch(() => {}));
-  await registrarEvento(env, curso.id, sessao.id, "atalho", ATALHOS[comando].rotulo);
+  await registrarEvento(env, sessao.curso_id, sessao.id, "atalho", ATALHOS[comando].rotulo);
   return json({ ok: true, estado: "preparando", comando: ATALHOS[comando].rotulo });
 }
 
