@@ -53,7 +53,7 @@ globalThis.fetch = async (url, op = {}) => {
     if (globalThis.vozResposta) return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "v3", name: "decidir", input: { decisao: "responder", motivo: "", resposta: globalThis.vozResposta } }], usage: {} }), { status: 200 });
     return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "v1", name: "decidir", input: { decisao: "responder", motivo: "PRIVADO: tudo certo por aqui.", resposta: "O principal insight para mim foi que o Scrum Master cuida da eficácia do time — e não das tarefas. Ele serve ao time, à organização e ao Product Owner, e mede o seu sucesso pelo quanto o time melhora a cada Sprint." } }], usage: {} }), { status: 200 });
   }
-  if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "intervir")) {
+  if (String(url).includes("api.anthropic.com") && /ACOMPANHAMENTO DA AULA/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
     globalThis.avaliacoesAula = (globalThis.avaliacoesAula || 0) + 1;
     globalThis.ultimoPedidoAula = JSON.parse(op.body);
     return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "i1", name: "intervir", input: { decisao: "publicar", texto: "🎯 Dica de prova: o Scrum Master é responsável pela eficácia do Scrum Team — não pela entrega." } }], usage: {} }), { status: 200 });

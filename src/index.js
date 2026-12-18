@@ -2,11 +2,12 @@
 // Cloudflare Worker + D1. A Recall.ai coloca o robô na reunião e entrega o chat;
 // a Claude decide se responde, com base no caderno de cada curso.
 
+import { garantirConhecimento, indexarColecao, buscar as buscarConhecimento, estadoColecao, ancoraDoTexto, ANCORA_CURSO, perguntaAmpla, sha, completarVetores } from "./conhecimento.js";
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.13.5";
+const VERSAO = "2.14.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -127,6 +128,7 @@ const MIGRACOES = [
   "ALTER TABLE mentor_falas ADD COLUMN origem TEXT",
   "ALTER TABLE mentor_falas ADD COLUMN comando TEXT",
   "ALTER TABLE mentor_falas ADD COLUMN gerando_em TEXT",
+  "ALTER TABLE cursos ADD COLUMN conhecimento TEXT NOT NULL DEFAULT 'caderno'",
   `CREATE TABLE IF NOT EXISTS atalho_aparelhos (ip TEXT PRIMARY KEY, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS atalho_pareamento (id INTEGER PRIMARY KEY CHECK (id = 1), ate TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mentor_ajustes (
@@ -163,6 +165,7 @@ async function garantirEsquema(env) {
       if (!/duplicate column/i.test(String(e.message || e))) throw e;
     }
   }
+  await garantirConhecimento(env).catch(() => {});
   esquemaPronto = true;
 }
 
@@ -566,6 +569,115 @@ Postura com o professor (regra que prevalece sobre qualquer outra):
 Registre a sua decisão SEMPRE chamando a ferramenta "decidir", com a decisão, o motivo (uma frase curta para a auditoria) e a resposta (o texto para o chat, ou vazio quando não for responder).`;
 }
 
+// ---------------------------------------------------------------------------
+// Conhecimento do curso: caderno inteiro (modo "caderno") ou âncora fixa + trechos buscados (modo "busca").
+// No modo busca, o modelo recebe sempre a âncora (instruções, resumos dos encontros, treino de prova)
+// e, a cada pergunta, os trechos do resto do caderno que a busca híbrida encontrou. Se o índice não
+// estiver em dia com o caderno, cai de volta no caderno inteiro (nunca responde sem base).
+// ---------------------------------------------------------------------------
+const cacheAncora = new Map(); // curso_id -> { hash, ancora }
+async function conhecimentoDoCurso(env, curso, consulta, { ampla = false, k, limiteChars, forcar } = {}) {
+  const modo = forcar || curso.conhecimento || "caderno";
+  const caderno = curso.caderno || "";
+  if (modo === "busca" && caderno) {
+    const hash = await sha(caderno);
+    const est = await estadoColecao(env, `curso:${curso.id}`).catch(() => null);
+    if (est && est.fonte_hash === hash) {
+      let c = cacheAncora.get(curso.id);
+      if (!c || c.hash !== hash) { c = { hash, ancora: ancoraDoTexto(caderno, ANCORA_CURSO) }; cacheAncora.set(curso.id, c); }
+      const amplaDe = ampla || perguntaAmpla(consulta);
+      const r = await buscarConhecimento(env, `curso:${curso.id}`, consulta, { k: k || (amplaDe ? 12 : 9), limiteChars: limiteChars || (amplaDe ? 22000 : 16000), ampla: amplaDe }).catch(() => ({ texto: "", trechos: [] }));
+      return { modo: "busca", sistema: `CADERNO DO CURSO · ÂNCORA (sempre presente)\n\n${c.ancora}`, trechos: r.texto, lista: r.trechos };
+    }
+  }
+  return { modo: "caderno", sistema: `CADERNO DO CURSO\n\n${caderno || "(O caderno ainda está vazio. Nesse caso, a decisão para qualquer dúvida de conteúdo é \"professor\".)"}`, trechos: "", lista: [] };
+}
+
+function blocoTrechos(conh) {
+  if (conh.modo !== "busca") return "";
+  return `TRECHOS DO CADERNO ENCONTRADOS PARA ESTE MOMENTO (busca no restante do caderno: roteiros e falas dos slides, transcrições, Guia do Scrum, perguntas e respostas, glossário):\n\n${conh.trechos || "(a busca não encontrou trechos; use a âncora ou a ferramenta buscar_caderno)"}\n\n`;
+}
+
+const NOTA_BUSCA = `\n\nCOMO O CADERNO CHEGA ATÉ VOCÊ: em duas partes. A ÂNCORA, logo abaixo, vem sempre (instruções do agente, resumos de todos os encontros, treino de prova). Os TRECHOS ENCONTRADOS vêm na mensagem, escolhidos por uma busca no restante do caderno (roteiros, transcrições, Guia do Scrum, perguntas e respostas). Se a resposta exigir algo que não está na âncora nem nos trechos, chame "buscar_caderno" com outras palavras (no máximo duas vezes) antes de decidir; só encaminhe ao professor se, depois da busca, o caderno de fato não sustentar a resposta.`;
+
+// Mesmas ferramentas em todas as chamadas do mentor: assim o prefixo (ferramentas + instruções + caderno)
+// é um só e fica num único cache, em vez de um cache por tipo de chamada.
+const FERRAMENTAS_MENTOR = [
+  {
+    name: "decidir",
+    description: "Registra a decisão (chat) ou a fala (voz) do robô.",
+    input_schema: {
+      type: "object",
+      properties: {
+        decisao: { type: "string", enum: ["responder", "ignorar", "professor"] },
+        motivo: { type: "string", description: "Uma frase curta para a auditoria." },
+        resposta: { type: "string", description: "Texto para o chat ou para falar; vazio quando a decisão não for responder." },
+      },
+      required: ["decisao", "motivo", "resposta"],
+    },
+  },
+  {
+    name: "intervir",
+    description: "Decide se o robô publica agora uma contribuição no chat da aula (acompanhamento da aula).",
+    input_schema: {
+      type: "object",
+      properties: { decisao: { type: "string", enum: ["nada", "publicar", "levantar_mao", "reservado_professor"] }, texto: { type: "string" }, tema: { type: "string" }, motivo: { type: "string" } },
+      required: ["decisao"],
+    },
+  },
+  {
+    name: "buscar_caderno",
+    description: "Busca no caderno do curso os trechos sobre um assunto (roteiros, transcrições, Guia do Scrum, perguntas e respostas). Use palavras-chave do conceito.",
+    input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] },
+  },
+];
+
+function sistemaMentor(curso, conh) {
+  return [
+    { type: "text", text: instrucoesFixas(curso) + (conh.modo === "busca" ? NOTA_BUSCA : "") },
+    { type: "text", text: conh.sistema, cache_control: { type: "ephemeral", ttl: "1h" } },
+  ];
+}
+
+// Chama a Claude e atende até duas buscas extras no caderno ("buscar_caderno") antes da decisão final.
+async function chamarMentor(env, curso, corpo, finais = ["decidir", "intervir"], maxBuscas = 2) {
+  let dados;
+  const uso = { entrada: 0, saida: 0, cacheLido: 0, cacheGravado: 0, buscas: 0 };
+  for (let volta = 0; volta < 3; volta++) {
+    const resp = await fetch("https://api.anthropic.com/v1/messages", {
+      method: "POST",
+      headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+      body: JSON.stringify(corpo),
+    });
+    dados = await resp.json().catch(() => ({}));
+    if (!resp.ok) { const e = new Error(`Claude ${resp.status}: ${JSON.stringify(dados).slice(0, 500)}`); e.status = resp.status; e.dados = dados; throw e; }
+    uso.entrada += dados.usage?.input_tokens || 0; uso.saida += dados.usage?.output_tokens || 0;
+    uso.cacheLido += dados.usage?.cache_read_input_tokens || 0; uso.cacheGravado += dados.usage?.cache_creation_input_tokens || 0;
+    const blocos = dados.content || [];
+    const busca = blocos.filter((b) => b.type === "tool_use" && b.name === "buscar_caderno");
+    const final = blocos.find((b) => b.type === "tool_use" && finais.includes(b.name));
+    if (final || !busca.length || volta >= maxBuscas) break;
+    const resultados = [];
+    for (const b of busca) {
+      uso.buscas++;
+      const r = await buscarConhecimento(env, `curso:${curso.id}`, String(b.input?.consulta || ""), { k: 6, limiteChars: 9000 }).catch(() => ({ texto: "" }));
+      resultados.push({ type: "tool_result", tool_use_id: b.id, content: r.texto || "Nada encontrado no caderno para essa busca." });
+    }
+    for (const b of blocos.filter((x) => x.type === "tool_use" && x.name !== "buscar_caderno")) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
+    corpo = { ...corpo, messages: [...corpo.messages, { role: "assistant", content: blocos }, { role: "user", content: resultados }] };
+  }
+  dados.uso = uso;
+  return dados;
+}
+
+export async function indexarCurso(env, cursoId) {
+  const curso = await env.DB.prepare("SELECT id, caderno FROM cursos WHERE id = ?").bind(cursoId).first();
+  if (!curso?.caderno) return null;
+  const r = await indexarColecao(env, `curso:${curso.id}`, curso.caderno, { ehAncora: (t) => ANCORA_CURSO.test(t) });
+  await registrarEvento(env, curso.id, null, "conhecimento_indexado", `${r.secoes} seções, ${r.trechos} trechos (${r.novosTrechos} novos), vetores: ${r.comVetor}/${r.trechos}${typeof r.vetores === "string" ? " · " + r.vetores : ""}`);
+  return r;
+}
+
 // Triagem: um modelo leve, sem o caderno, olha a mensagem e o chat recente e decide se ela é uma
 // pergunta genuína que pede resposta. Só as perguntas genuínas (e as mensagens dirigidas ao robô)
 // chegam ao modelo principal. Isso evita respostas fora de contexto e reduz o custo da noite.
@@ -613,7 +725,7 @@ async function triagem(env, msg, historico = []) {
   };
 }
 
-async function decidirEResponder(env, curso, historico, msg) {
+async function decidirEResponder(env, curso, historico, msg, opcoes = {}) {
   if (!precisaDoModeloPrincipal(msg)) {
     if (!pareceDuvida(msg.texto)) {
       return { decisao: "ignorar", motivo: "Filtro: sem pergunta nem pedido (resposta, comentário ou opinião).", resposta: "", modelo: null, tokensEntrada: 0, tokensSaida: 0, triagem: true };
@@ -628,7 +740,9 @@ async function decidirEResponder(env, curso, historico, msg) {
       (m.resposta ? `\n[${horaBrasilia(m.resposta_em || m.recebida_em)}] ${curso.nome_robo}: ${m.resposta}` : ""))
     .join("\n");
 
+  const conh = await conhecimentoDoCurso(env, curso, `${msg.texto}\n${historico.slice(-2).map((m) => m.texto).join("\n")}`, { forcar: opcoes.conhecimento });
   const pedido =
+    blocoTrechos(conh) +
     `Agora: ${horaBrasilia(msg.recebida_em, true)} (horário de Brasília).\n\n` +
     (linhas ? `Conversa recente no chat (para contexto):\n${linhas}\n\n` : "") +
     `MENSAGEM NOVA para decidir:\n${msg.autor || "Participante"}${msg.autor_anfitriao ? " (anfitrião)" : ""}` +
@@ -638,44 +752,13 @@ async function decidirEResponder(env, curso, historico, msg) {
   const corpo = {
     model: curso.modelo || env.MODELO || MODELO_PADRAO,
     max_tokens: 2000,
-    system: [
-      { type: "text", text: instrucoesFixas(curso) },
-      {
-        type: "text",
-        text: `CADERNO DO CURSO\n\n${curso.caderno || "(O caderno ainda está vazio. Nesse caso, a decisão para qualquer dúvida de conteúdo é \"professor\".)"}`,
-        cache_control: { type: "ephemeral", ttl: "1h" },
-      },
-    ],
+    system: sistemaMentor(curso, conh),
     messages: [{ role: "user", content: pedido }],
-    tools: [
-      {
-        name: "decidir",
-        description: "Registra a decisão do robô sobre a mensagem nova do chat.",
-        input_schema: {
-          type: "object",
-          properties: {
-            decisao: { type: "string", enum: ["responder", "ignorar", "professor"] },
-            motivo: { type: "string", description: "Uma frase curta para a auditoria." },
-            resposta: { type: "string", description: "Texto para o chat; vazio quando a decisão não for responder." },
-          },
-          required: ["decisao", "motivo", "resposta"],
-        },
-      },
-    ],
+    tools: FERRAMENTAS_MENTOR,
     tool_choice: { type: "auto" },
   };
 
-  const resp = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "x-api-key": env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(corpo),
-  });
-  const dados = await resp.json().catch(() => ({}));
-  if (!resp.ok) throw new Error(`Claude ${resp.status}: ${JSON.stringify(dados).slice(0, 500)}`);
+  const dados = await chamarMentor(env, curso, corpo, ["decidir"]);
 
   let saida = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "decidir")?.input;
   if (!saida) {
@@ -695,8 +778,11 @@ async function decidirEResponder(env, curso, historico, msg) {
     motivo: String(saida.motivo || "").slice(0, 300),
     resposta: decisao === "responder" ? limparTexto(saida.resposta) : "",
     modelo: dados.model || corpo.model,
-    tokensEntrada: (dados.usage?.input_tokens || 0) + (dados.usage?.cache_read_input_tokens || 0) + (dados.usage?.cache_creation_input_tokens || 0),
-    tokensSaida: dados.usage?.output_tokens || 0,
+    tokensEntrada: dados.uso.entrada + dados.uso.cacheLido + dados.uso.cacheGravado,
+    tokensSaida: dados.uso.saida,
+    conhecimento: conh.modo,
+    trechos: conh.lista.map((t) => t.titulo),
+    uso: dados.uso,
   };
 }
 
@@ -746,6 +832,24 @@ const AULA_PAUSA_DEPOIS_DE_POSTAR_MS = 10 * 60000;
 const AULA_MAX_POSTAGENS = 12;
 const AULA_FALAS_MINIMAS = 8;
 
+async function momentoValeContribuicao(env, transcricao, feitas) {
+  const corpo = {
+    model: env.MODELO_TRIAGEM || MODELO_TRIAGEM,
+    max_tokens: 5,
+    system: "Você filtra momentos de uma aula ao vivo (curso de Scrum, provas PSM e PSPO). Um assistente pode publicar no chat uma curiosidade, uma dica de prova ou um esclarecimento ligado ao que o professor ACABOU de explicar. Responda VALE quando, no fim da transcrição, o professor está explicando um conceito, uma regra, um evento, um papel, um artefato ou um ponto de prova, ou alguém fez uma dúvida em voz alta sem resposta. Responda NADA em intervalo, música, avisos, problemas de áudio ou de link, atividade ou simulado em andamento, leitura de respostas, conversa social, ou quando o assunto já foi coberto pelo que o assistente publicou. Responda só VALE ou NADA.",
+    messages: [{ role: "user", content: `Já publicado nesta aula:\n${(feitas || []).slice(-6).map((f) => `- ${f.detalhe}`).join("\n") || "(nada)"}\n\nFim da transcrição:\n${String(transcricao || "").slice(-4000)}` }],
+  };
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify(corpo),
+  });
+  if (!resp.ok) return true;
+  const d = await resp.json().catch(() => ({}));
+  const t = (d.content || []).map((b) => b.text || "").join("").trim().toUpperCase();
+  return !/^NADA/.test(t);
+}
+
 async function acompanharAula(env, sessaoId) {
   const agoraMs = Date.now();
   const reserva = await env.DB.prepare(
@@ -793,35 +897,24 @@ async function acompanharAula(env, sessaoId) {
     `O que você já publicou nesta aula:\n${(feitas || []).map((f) => `- ${f.detalhe}`).join("\n") || "(nada)"}\n\n` +
     (linhasChat ? `Chat recente:\n${linhasChat}\n\n` : "") +
     `Transcrição recente da aula:\n${transcricao}\n\nRegistre pela ferramenta "intervir".`;
+  // Filtro barato (Haiku, sem caderno): só chama o modelo principal quando o momento pode render uma contribuição.
+  if (!horaDaMao) {
+    const vale = await momentoValeContribuicao(env, transcricao, feitas).catch(() => true);
+    if (!vale) return { decisao: "nada", filtro: true };
+  }
+  const conh = await conhecimentoDoCurso(env, curso, (falas || []).slice(-25).map((f) => f.texto).join(" ").slice(-3000));
   const corpo = {
     model: curso.modelo || env.MODELO || MODELO_PADRAO,
     max_tokens: 800,
-    system: [
-      { type: "text", text: instrucoesFixas(curso) },
-      { type: "text", text: `CADERNO DO CURSO\n\n${curso.caderno || "(vazio)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
-    ],
-    messages: [{ role: "user", content: pedido }],
-    tools: [
-      {
-        name: "intervir",
-        description: "Decide se o robô publica agora uma contribuição no chat da aula.",
-        input_schema: {
-          type: "object",
-          properties: { decisao: { type: "string", enum: ["nada", "publicar", "levantar_mao", "reservado_professor"] }, texto: { type: "string" }, tema: { type: "string" }, motivo: { type: "string" } },
-          required: ["decisao"],
-        },
-      },
-    ],
+    system: sistemaMentor(curso, conh),
+    messages: [{ role: "user", content: blocoTrechos(conh) + pedido }],
+    tools: FERRAMENTAS_MENTOR,
     tool_choice: { type: "auto" },
   };
-  const resp = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify(corpo),
-  });
-  const dados = await resp.json().catch(() => ({}));
-  if (!resp.ok) { await registrarEvento(env, curso.id, sessaoId, "erro_acompanhamento", `${resp.status} ${dados?.error?.message || ""}`.slice(0, 300)); return null; }
-  const e = (dados.content || []).find((b) => b.type === "tool_use")?.input || {};
+  let dados;
+  try { dados = await chamarMentor(env, curso, corpo, ["intervir"]); }
+  catch (err) { await registrarEvento(env, curso.id, sessaoId, "erro_acompanhamento", `${err.status || ""} ${err.dados?.error?.message || err.message || ""}`.slice(0, 300)); return null; }
+  const e = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "intervir")?.input || {};
   const texto = limparTexto(e.texto || "").slice(0, 600);
   if (e.decisao === "reservado_professor" && texto) {
     const ok = await avisarProfessorReservado(env, sessaoId, texto);
@@ -1029,35 +1122,24 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
         `Você foi chamado pelo nome e vai responder EM VOZ, ao vivo, para a turma inteira, de 20 a 40 segundos (de 40 a 90 palavras). Responda exatamente ao que foi pedido, com base no que ouviu da aula e no caderno. ${comum} ` +
         `O professor chamou você pelo nome: responda SEMPRE, mesmo que a pergunta seja curta ou em tom de brincadeira. ` +
         (podePerguntar ? `Se enriquecer a conversa, você pode terminar com UMA pergunta curta ao professor (no máximo uma; não faça isso toda vez). ` : `Não termine com pergunta.`);
+    const consultaVoz = atalho ? `${atalho.pedido}\n${String(recenteTxt || "").slice(-2500)}` : `${pergunta}\n${String(recenteTxt || "").slice(-1200)}`;
+    const conh = await conhecimentoDoCurso(env, curso, consultaVoz, { ampla: !!atalho && String(recenteTxt || "").length < 400 });
     const pedirVoz = async (reforco) => {
-      const resp = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({
+      const dados = await chamarMentor(env, curso, {
           model: curso.modelo || env.MODELO || MODELO_PADRAO,
           max_tokens: 700,
-          system: [
-            { type: "text", text: instrucoesFixas(curso) },
-            { type: "text", text: `CADERNO DO CURSO\n\n${curso.caderno || "(vazio)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
-          ],
+          system: sistemaMentor(curso, conh),
           messages: [{
             role: "user",
             content: [
               ...(antiga ? [{ type: "text", text: `Transcrição automática da aula (parte anterior; pode ter erros de reconhecimento):\n${antiga}`, cache_control: { type: "ephemeral" } }] : []),
-              { type: "text", text: `Transcrição mais recente:\n${recenteTxt || "(nada)"}\n\n${pedido}\n\nRegistre pela ferramenta "decidir" com decisao "responder" e, em "resposta", o texto exato que você vai FALAR.${reforco ? " ATENÇÃO: a tentativa anterior veio curta demais; agora traga a resposta completa." : ""}` },
+              { type: "text", text: `${blocoTrechos(conh)}Transcrição mais recente:\n${recenteTxt || "(nada)"}\n\n${pedido}\n\nRegistre pela ferramenta "decidir" com decisao "responder" e, em "resposta", o texto exato que você vai FALAR.${reforco ? " ATENÇÃO: a tentativa anterior veio curta demais; agora traga a resposta completa." : ""}` },
             ],
           }],
-          tools: [{
-            name: "decidir",
-            description: "Registra a resposta falada do mentor.",
-            input_schema: { type: "object", properties: { decisao: { type: "string", enum: ["responder"] }, motivo: { type: "string" }, resposta: { type: "string" } }, required: ["decisao", "motivo", "resposta"] },
-          }],
+          tools: FERRAMENTAS_MENTOR,
           tool_choice: { type: "auto" },
-        }),
-      });
-      const dados = await resp.json().catch(() => ({}));
-      if (!resp.ok) throw new Error(`${resp.status} ${dados?.error?.message || ""}`);
-      let saida = (dados.content || []).find((b) => b.type === "tool_use")?.input;
+        }, ["decidir"], 1);
+      let saida = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "decidir")?.input;
       if (!saida) {
         const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
         saida = lerDecisaoTolerante(texto) || { resposta: texto, motivo: "" };
@@ -1390,7 +1472,7 @@ async function webhookRecall(request, env, ctx) {
 // API do painel
 // ---------------------------------------------------------------------------
 
-const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado", "avatar_animado", "acompanhar_aula", "recado_abertura"];
+const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado", "avatar_animado", "acompanhar_aula", "recado_abertura", "conhecimento"];
 
 function linkZoomValido(link) {
   try {
@@ -1602,6 +1684,7 @@ async function api(request, env, ctx, url) {
         if (campo === "sigla") v = String(v || "").trim().toUpperCase() || curso.sigla;
         if (campo === "recado_abertura") v = String(v || "").trim().slice(0, 1500);
         if (campo === "avisar_professor" || campo === "arquivado" || campo === "apresentar_quem_chega" || campo === "avatar_animado" || campo === "acompanhar_aula") v = v ? 1 : 0;
+        if (campo === "conhecimento" && !["caderno", "busca"].includes(v)) continue;
         mudancas.push(`${campo} = ?`);
         valores.push(v === "" ? null : v);
       }
@@ -1643,6 +1726,49 @@ async function api(request, env, ctx, url) {
       return json({ ok: true });
     }
 
+    // Base de conhecimento (âncora + busca): estado, reindexação, busca de teste e comparação de modos.
+    if (acao === "/conhecimento" && metodo === "GET") {
+      const est = await estadoColecao(env, `curso:${id}`);
+      const em_dia = !!(est && curso.caderno && est.fonte_hash === (await sha(curso.caderno)));
+      const ancora = curso.caderno ? ancoraDoTexto(curso.caderno, ANCORA_CURSO) : "";
+      const { results: secoes } = await env.DB.prepare("SELECT titulo, ancora, tamanho, (SELECT COUNT(*) FROM kb_trechos t WHERE t.secao_id = s.id) AS trechos FROM kb_secoes s WHERE colecao = ? ORDER BY ordem").bind(`curso:${id}`).all().catch(() => ({ results: [] }));
+      return json({ ok: true, modo: curso.conhecimento || "caderno", estado: est, em_dia, caderno_tamanho: (curso.caderno || "").length, ancora_tamanho: ancora.length, secoes });
+    }
+    if (acao === "/indexar" && metodo === "POST") {
+      const r = await indexarCurso(env, id);
+      return json({ ok: true, ...r });
+    }
+    if (acao === "/vetores" && metodo === "POST") {
+      return json({ ok: true, resultado: await completarVetores(env, `curso:${id}`, 200) });
+    }
+    if (acao === "/buscar" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const r = await buscarConhecimento(env, `curso:${id}`, String(b.consulta || ""), { k: b.k || 9, ampla: !!b.ampla || perguntaAmpla(b.consulta) });
+      return json({ ok: true, ...r });
+    }
+    if (acao === "/comparar" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const itens = (Array.isArray(b.itens) ? b.itens : []).slice(0, 12);
+      const saida = new Array(itens.length);
+      let prox = 0;
+      async function trab() {
+        while (prox < itens.length) {
+          const i = prox++;
+          const texto = String(itens[i].texto || itens[i] || "");
+          const msg = { autor: String(itens[i].autor || "Participante de teste"), texto, recebida_em: (b.quando ? new Date(b.quando) : new Date()).toISOString(), destino: "everyone", autor_anfitriao: 0 };
+          const um = async (modo) => {
+            const t0 = Date.now();
+            try { const r = await decidirEResponder(env, curso, [], msg, { conhecimento: modo }); return { decisao: r.decisao, resposta: r.resposta, motivo: r.motivo, modo: r.conhecimento, trechos: r.trechos, uso: r.uso, ms: Date.now() - t0 }; }
+            catch (e) { return { erro: String(e.message || e).slice(0, 300) }; }
+          };
+          const [caderno, busca] = await Promise.all([um("caderno"), um("busca")]);
+          saida[i] = { texto, caderno, busca };
+        }
+      }
+      await Promise.all([1, 2, 3].map(trab));
+      return json({ ok: true, resultados: saida });
+    }
+
     if (acao === "/simular" && metodo === "POST") {
       const b = await request.json().catch(() => ({}));
       const texto = String(b.texto || "").trim();
@@ -1651,7 +1777,7 @@ async function api(request, env, ctx, url) {
       if (isNaN(quando)) return erro("Hora simulada inválida.");
       const msg = { autor: String(b.autor || "Participante de teste"), texto, recebida_em: quando.toISOString(), destino: b.privada ? "bot" : "everyone", autor_anfitriao: 0 };
       try {
-        const r = await decidirEResponder(env, curso, [], msg);
+        const r = await decidirEResponder(env, curso, [], msg, { conhecimento: b.conhecimento });
         let resposta = r.resposta;
         if (r.decisao === "professor" && curso.avisar_professor) resposta = msg.destino === "bot" ? `${primeiroNome(msg.autor)}, boa pergunta! Essa é para o Gino, e ele não vê as mensagens privadas que você me manda. Escreva a pergunta no chat para todos, que ele responde ao vivo.` : "";
         return json({ ok: true, ...r, resposta, hora_simulada: horaBrasilia(msg.recebida_em, true) });
@@ -1706,6 +1832,7 @@ async function api(request, env, ctx, url) {
       if (caderno.length > 400000) return erro(`O caderno passaria de 400 mil caracteres (${caderno.length}).`);
       await env.DB.prepare("UPDATE cursos SET caderno = ?, caderno_atualizado_em = ? WHERE id = ?").bind(caderno, agora(), id).run();
       await registrarEvento(env, id, null, "caderno_atualizado", `${caderno.length} caracteres · anexos: ${feitos.map((f) => f.caminho.split("/").pop()).join(", ")}`);
+      ctx.waitUntil(indexarCurso(env, id).catch(() => {}));
       return json({ ok: true, tamanho: caderno.length, feitos });
     }
 
@@ -1717,6 +1844,7 @@ async function api(request, env, ctx, url) {
         .bind(caderno, agora(), id)
         .run();
       await registrarEvento(env, id, null, "caderno_atualizado", `${caderno.length} caracteres${b.origem ? " · " + b.origem : ""}`);
+      ctx.waitUntil(indexarCurso(env, id).catch(() => {}));
       return json({ ok: true, tamanho: caderno.length });
     }
 
@@ -2020,6 +2148,13 @@ async function rotinasMentor(env) {
     await env.DB.prepare("UPDATE sessoes SET relatorio_em = ? WHERE id = ?").bind("erro " + agora(), s.id).run();
     await registrarEvento(env, null, null, "erro_relatorio", String(e.message || e).slice(0, 300));
   });
+  // Mantém o índice de conhecimento em dia com o caderno dos cursos ativos (e completa vetores que faltarem).
+  const { results: cursosAtivos } = await env.DB.prepare("SELECT id, caderno FROM cursos WHERE arquivado = 0 AND length(caderno) > 0").all();
+  for (const c of cursosAtivos || []) {
+    const est = await estadoColecao(env, `curso:${c.id}`).catch(() => null);
+    if (!est || est.fonte_hash !== (await sha(c.caderno))) { await indexarCurso(env, c.id).catch(() => {}); break; }
+    if (est.com_vetor < est.trechos) await completarVetores(env, `curso:${c.id}`, 200).catch(() => {});
+  }
 }
 
 // Recado de abertura montado a partir dos ajustes aprovados pelo professor.

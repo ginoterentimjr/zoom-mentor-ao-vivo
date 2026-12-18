@@ -14,6 +14,10 @@ database_id = "f07fbbaa-cfec-463f-a459-dcda6a20ac9d"
 
 # Valores públicos. As chaves (RECALL_API_KEY, RECALL_WEBHOOK_SECRET, ANTHROPIC_API_KEY, PAINEL_SENHA)
 # ficam só nos segredos do Worker, no painel da Cloudflare, e nunca neste repositório.
+# Workers AI: vetores (bge-m3) para a busca de conhecimento.
+[ai]
+binding = "AI"
+
 [vars]
 RECALL_REGION = "us-east-1"
 

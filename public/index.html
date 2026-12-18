@@ -761,6 +761,13 @@ function desenharConfig(alvo) {
             ${[["claude-sonnet-5-5", "Claude Sonnet 5.5 (rápido, padrão)"], ["claude-opus-5-5", "Claude Opus 5.5 (respostas mais finas)"], ["claude-haiku-5-5", "Claude Haiku 5.5 (mais econômico)"]]
               .map(([v, t]) => `<option value="${v}" ${c.modelo === v ? "selected" : ""}>${t}</option>`).join("")}
           </select></div>
+        <div class="inteiro"><label class="rotulo">Base de conhecimento</label>
+          <select class="campo" name="conhecimento">
+            <option value="caderno" ${(c.conhecimento || "caderno") === "caderno" ? "selected" : ""}>Caderno inteiro em toda chamada (mais caro)</option>
+            <option value="busca" ${c.conhecimento === "busca" ? "selected" : ""}>Âncora + busca nos trechos (econômico)</option>
+          </select>
+          <div class="ajuda" id="estado-conhecimento">Carregando o estado do índice…</div>
+          <div class="linha-botoes" style="margin-top:8px"><button type="button" class="btn btn-pequeno" id="reindexar">Reindexar agora</button></div></div>
         <div><label class="rotulo">Dúvidas fora do caderno</label>
           <label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" name="avisar_professor" ${c.avisar_professor ? "checked" : ""}> O robô avisa no chat que vai deixar para você</label>
           <div class="ajuda">Desmarcado, ele fica em silêncio e só marca a pergunta para você no painel.</div></div>
@@ -818,10 +825,26 @@ function desenharConfig(alvo) {
   if ($("#tirar-foto")) $("#tirar-foto").onclick = async () => {
     try { await chamar(`/api/cursos/${c.id}/foto`, { method: "DELETE" }); toast("Voltou ao rosto padrão do Mentor Gino."); await abrirCurso(c.id); } catch (e) { toast(e.message, 6000); }
   };
+  const mostrarConhecimento = async () => {
+    try {
+      const k = await chamar(`/api/cursos/${c.id}/conhecimento`);
+      const e = k.estado;
+      $("#estado-conhecimento").innerHTML = !e ? "O caderno ainda não foi indexado. Clique em Reindexar." :
+        `Índice ${k.em_dia ? "<b style='color:var(--verde,#2E7D32)'>em dia</b>" : "<b style='color:var(--vermelho)'>desatualizado</b> (reindexa sozinho em até 5 minutos)"}: ${e.secoes} seções, ${e.trechos} trechos, ${e.com_vetor} com vetor. ` +
+        `Âncora com ${Number(k.ancora_tamanho).toLocaleString("pt-BR")} de ${Number(k.caderno_tamanho).toLocaleString("pt-BR")} caracteres (vai sempre); o resto entra por busca. Se o índice estiver desatualizado, o robô usa o caderno inteiro.`;
+    } catch (err) { $("#estado-conhecimento").textContent = "Não consegui ler o estado do índice."; }
+  };
+  mostrarConhecimento();
+  $("#reindexar").onclick = async () => {
+    $("#reindexar").disabled = true; $("#estado-conhecimento").textContent = "Reindexando…";
+    try { const r = await chamar(`/api/cursos/${c.id}/indexar`, { method: "POST" }); toast(`Índice pronto: ${r.trechos} trechos.`); }
+    catch (err) { toast(err.message, 6000); }
+    $("#reindexar").disabled = false; mostrarConhecimento();
+  };
   $("#form-config").onsubmit = async (ev) => {
     ev.preventDefault();
     const f = ev.target;
-    const dados = { nome: f.nome.value, sigla: f.sigla.value, nome_robo: f.nome_robo.value, mensagem_entrada: f.mensagem_entrada.value, modelo: f.modelo.value, avisar_professor: f.avisar_professor.checked, apresentar_quem_chega: f.apresentar_quem_chega.checked, arquivado: f.arquivado.checked };
+    const dados = { nome: f.nome.value, sigla: f.sigla.value, nome_robo: f.nome_robo.value, mensagem_entrada: f.mensagem_entrada.value, modelo: f.modelo.value, conhecimento: f.conhecimento.value, avisar_professor: f.avisar_professor.checked, apresentar_quem_chega: f.apresentar_quem_chega.checked, arquivado: f.arquivado.checked };
     try { await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify(dados) }); toast("Configuração salva."); await abrirCurso(c.id); }
     catch (e) { toast(e.message, 6000); }
   };
