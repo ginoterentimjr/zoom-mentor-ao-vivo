@@ -26,6 +26,7 @@ export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva
   `ALTER TABLE dante_reunioes ADD COLUMN contribuiu_em INTEGER`,
   `ALTER TABLE dante_reunioes ADD COLUMN ata_json TEXT`,
   `ALTER TABLE dante_reunioes ADD COLUMN mao_tipo TEXT`,
+  `ALTER TABLE dante_reunioes ADD COLUMN parar_ate INTEGER NOT NULL DEFAULT 0`,
 ];
 
 // Contribuição por iniciativa própria: a cada minuto de conversa, o Dante avalia se tem algo a acrescentar.
@@ -790,7 +791,7 @@ async function atenderChamado(env, reuniaoId, falaId) {
     if (maoAtiva(reuniao) && r.usouAMao) await baixarMao(env, reuniaoId, r.voz ? "mao_atendida" : "mao_baixada");
     await env.DB.prepare("UPDATE dante_reunioes SET contribuiu_em = ? WHERE id = ?").bind(Date.now(), reuniaoId).run();
     await env.DB.prepare(
-      "UPDATE dante_intervencoes SET voz = ?, chat = ?, privado = ?, status = ?, modelo = ?, tokens_entrada = ?, tokens_saida = ? WHERE id = ?"
+      "UPDATE dante_intervencoes SET voz = ?, chat = ?, privado = ?, status = ?, modelo = ?, tokens_entrada = ?, tokens_saida = ? WHERE id = ? AND status = 'pensando'"
     )
       .bind(r.voz || null, r.chat || null, r.privado || null, r.voz ? "pronta" : "sem_voz", r.modelo, r.tokensEntrada, r.tokensSaida, intId)
       .run();
@@ -809,6 +810,21 @@ async function atenderChamado(env, reuniaoId, falaId) {
   } catch (e) {
     await env.DB.prepare("UPDATE dante_intervencoes SET status = 'erro', erro = ? WHERE id = ?").bind(String(e.message || e).slice(0, 500), intId).run();
   }
+}
+
+// "Mentor, pare" / "Dante, chega" / "pode parar, Dante": pedido para calar na hora.
+export function pedeParar(texto, nomeRe) {
+  const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const verbo = "(?:pare|parar|chega|silencio|cala(?: a boca)?|para(?=[\\s,!.]*(?:$|de falar|por favor|obrigad)))";
+  return new RegExp(`\\b${nomeRe}\\b[\\s,!.]*(?:(?:pode|por favor|ja pode)[\\s,]+)?${verbo}`).test(t) ||
+    new RegExp(`\\b(?:pare|chega|para|pode parar)[\\s,!.]+${nomeRe}\\b[\\s,!.]*$`).test(t);
+}
+
+async function pararDante(env, reuniao) {
+  const max = (await env.DB.prepare("SELECT MAX(id) AS m FROM dante_intervencoes WHERE reuniao_id = ?").bind(reuniao.id).first())?.m || 0;
+  await env.DB.prepare("UPDATE dante_reunioes SET parar_ate = ? WHERE id = ?").bind(max, reuniao.id).run();
+  await env.DB.prepare("UPDATE dante_intervencoes SET status = 'cancelada' WHERE reuniao_id = ? AND status IN ('pensando', 'pronta')").bind(reuniao.id).run();
+  if (maoAtiva(reuniao)) await baixarMao(env, reuniao.id, "mao_baixada");
 }
 
 export function chamouDante(texto, nome = "Dante") {
@@ -867,6 +883,11 @@ export async function webhookDante(request, env, ctx, url) {
   const falaId = ins.meta?.last_row_id;
   const nova = !!ins.meta?.changes;
   const privadaAoDante = origem === "chat" && destino && !/everyone|todos/i.test(destino);
+  const nomeDante = (String(cfg.nome_robo || "Dante").replace(/\s*\(.*\)\s*/g, "").trim() || "Dante").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (nova && falaId && origem === "voz" && pedeParar(texto, nomeDante)) {
+    ctx.waitUntil(pararDante(env, reuniao).catch(() => {}));
+    return json({ ok: true });
+  }
   if (nova && falaId && (chamouDante(texto, cfg.nome_robo) || privadaAoDante)) {
     ctx.waitUntil(atenderChamado(env, reuniao.id, falaId));
   } else if (nova && falaId && cfg.proativo !== "nao" && (origem === "voz" || /https?:\/\//.test(texto))) {
@@ -907,7 +928,7 @@ async function apiAgente(request, env, ctx, url) {
       .first();
     const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status = 'pensando'").bind(id).first();
     if (reuniao.mao_em && !maoAtiva(reuniao)) await baixarMao(env, id, "mao_expirada");
-    return json({ ok: true, intervencao: it || null, pensando: !!pensando?.n, mao: maoAtiva(reuniao) ? { tema: reuniao.mao_tema, tipo: reuniao.mao_tipo || "contribuicao" } : null });
+    return json({ ok: true, intervencao: it || null, pensando: !!pensando?.n, mao: maoAtiva(reuniao) ? { tema: reuniao.mao_tema, tipo: reuniao.mao_tipo || "contribuicao" } : null, parar_ate: reuniao.parar_ate || 0 });
   }
   if (acao === "audio") {
     const intId = Number(partes[4]);
@@ -948,7 +969,7 @@ export async function gerarAta(env, reuniaoId) {
       `Português do Brasil, registro executivo, sem travessão.\n` +
       `- "resumo": uma frase com o assunto e o principal resultado.\n` +
       `- "decisoes": o que foi decidido, uma frase por decisão. Só o que foi de fato decidido.\n` +
-      `- "encaminhamentos": cada ação combinada, com responsável e prazo quando ditos (prazo em texto, como "sexta, 19/12").\n` +
+      `- "encaminhamentos": cada ação combinada, com responsável e prazo quando ditos (prazo em texto, como "sexta, 19/12", e "prazo_data" em AAAA-MM-DD quando houver data, contando a partir da data da reunião).\n` +
       `- "agendamentos": só compromissos de agenda combinados com data e hora (próxima reunião, apresentação, entrega com horário). Use "inicio" em ISO 8601 com fuso -03:00. Sem hora definida, vai para encaminhamentos.\n` +
       `- "aprendizados": fatos estáveis sobre a empresa, as pessoas, os clientes e a forma de trabalhar do Gino que apareceram e ajudarão nas próximas reuniões. Só o que foi dito. Se você fez perguntas na reunião ("Pergunta do Dante"), registre as respostas que recebeu como aprendizados.\n` +
       `- "sugestoes": o que faltou a você nesta reunião para ser um conselheiro melhor (um dado ou um sistema que você não acessa, uma informação que não estava na base, uma capacidade nova). Uma sugestão concreta por item, com o motivo, ligado ao que aconteceu. Pode ficar vazio.\n\n` +
@@ -974,7 +995,7 @@ export async function gerarAta(env, reuniaoId) {
             ata: { type: "string", description: "Markdown: participantes, resumo, pontos discutidos, decisões, pendências e próximos passos." },
             resumo: { type: "string" },
             decisoes: { type: "array", items: { type: "string" } },
-            encaminhamentos: { type: "array", items: { type: "object", properties: { acao: { type: "string" }, responsavel: { type: "string" }, prazo: { type: "string" } }, required: ["acao"] } },
+            encaminhamentos: { type: "array", items: { type: "object", properties: { acao: { type: "string" }, responsavel: { type: "string" }, prazo: { type: "string" }, prazo_data: { type: "string" } }, required: ["acao"] } },
             agendamentos: {
               type: "array",
               items: { type: "object", properties: { titulo: { type: "string" }, inicio: { type: "string" }, duracao_min: { type: "integer" }, participantes: { type: "string" }, motivo: { type: "string" } }, required: ["titulo", "inicio"] },
@@ -995,7 +1016,7 @@ export async function gerarAta(env, reuniaoId) {
   const estruturada = {
     resumo: limparTexto(saida.resumo || ""),
     decisoes: (saida.decisoes || []).map(limparTexto).filter(Boolean),
-    encaminhamentos: (saida.encaminhamentos || []).map((e) => ({ acao: limparTexto(e.acao || ""), responsavel: limparTexto(e.responsavel || ""), prazo: limparTexto(e.prazo || "") })).filter((e) => e.acao),
+    encaminhamentos: (saida.encaminhamentos || []).map((e) => ({ acao: limparTexto(e.acao || ""), responsavel: limparTexto(e.responsavel || ""), prazo: limparTexto(e.prazo || ""), prazo_data: /^\d{4}-\d{2}-\d{2}$/.test(e.prazo_data || "") ? e.prazo_data : "" })).filter((e) => e.acao),
     agendamentos,
   };
   await env.DB.prepare("UPDATE dante_reunioes SET ata = ?, ata_em = ?, ata_json = ? WHERE id = ?").bind(ata, agora(), JSON.stringify(estruturada), reuniaoId).run();
@@ -1059,6 +1080,85 @@ export async function gravarSugestoesNoDropbox(env) {
   const linhas = ["# Evolução do Dante nas reuniões", "", "Sugestões que o próprio Dante fez depois das reuniões e que o Gino aprovou. Status: aprovada (a fazer) ou feita.", "", "| Sugestão | Motivo | Origem | Status |", "|---|---|---|---|"];
   for (const x of results || []) linhas.push(`| ${x.texto} | ${x.motivo || ""} | ${x.titulo ? `#${x.reuniao_id} ${x.titulo}` : "painel"} | ${x.status} |`);
   return gravarNoDropbox(env, "/Gino Terentim/DANTE/Reunioes/_Evolucao_do_Dante.md", linhas.join("\n") + "\n", "overwrite").catch(() => false);
+}
+
+// ---------------------------------------------------------------------------
+// Rotinas (a cada 5 minutos, pelo cron do Worker): briefing antes das reuniões e cobrança dos encaminhamentos.
+// Os e-mails ficam em DANTE/Reunioes/Para enviar; a tarefa agendada do Claude envia de hora em hora (aos :17).
+// ---------------------------------------------------------------------------
+const dataBrasilia = (ms = Date.now()) => new Date(ms - 3 * 3600000).toISOString().slice(0, 10);
+async function marcaConfig(env, chave) {
+  const r = await env.DB.prepare("INSERT OR IGNORE INTO dante_config (chave, valor) VALUES (?, ?)").bind(chave, agora()).run();
+  return !!r.meta?.changes;
+}
+function prazoDoEncaminhamento(e, dataReuniao) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(e.prazo_data || "")) return e.prazo_data;
+  const m = String(e.prazo || "").match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/);
+  if (!m) return null;
+  let ano = m[3] ? Number(m[3].length === 2 ? "20" + m[3] : m[3]) : Number(dataReuniao.slice(0, 4));
+  let d = `${ano}-${String(m[2]).padStart(2, "0")}-${String(m[1]).padStart(2, "0")}`;
+  if (!m[3] && d < dataReuniao) d = `${ano + 1}${d.slice(4)}`;
+  return d;
+}
+
+export async function rotinasDante(env, origem = "https://zoom-mentor-ao-vivo.gino-bd3.workers.dev") {
+  await cobrarEncaminhamentos(env, origem).catch(() => {});
+  await prepararBriefings(env, origem).catch(() => {});
+}
+
+async function cobrarEncaminhamentos(env, origem) {
+  const horaBR = new Date(Date.now() - 3 * 3600000).getUTCHours();
+  if (horaBR < 6 || horaBR > 21) return;
+  const hoje = dataBrasilia(), amanha = dataBrasilia(Date.now() + 86400000);
+  if (!(await marcaConfig(env, `cobranca:${hoje}`))) return; // uma vez por dia
+  const { results } = await env.DB.prepare("SELECT id, titulo, inicio, criada_em, ata_json FROM dante_reunioes WHERE ata_json IS NOT NULL ORDER BY id DESC LIMIT 200").all();
+  const grupos = { atrasados: [], hoje: [], amanha: [] };
+  for (const r of results || []) {
+    let j = {}; try { j = JSON.parse(r.ata_json || "{}"); } catch {}
+    (j.encaminhamentos || []).forEach((e, i) => {
+      if (e.feito) return;
+      const p = prazoDoEncaminhamento(e, (r.inicio || r.criada_em).slice(0, 10));
+      if (!p) return;
+      const linha = `- ${e.acao}${e.responsavel ? ` · ${e.responsavel}` : ""} · prazo ${e.prazo || p} · reunião "${r.titulo}" (${origem}/dante/#/r/${r.id})`;
+      if (p < hoje) grupos.atrasados.push(linha); else if (p === hoje) grupos.hoje.push(linha); else if (p === amanha) grupos.amanha.push(linha);
+    });
+  }
+  if (!grupos.atrasados.length && !grupos.hoje.length && !grupos.amanha.length) return;
+  const [a, m, d] = hoje.split("-");
+  const L = [`Assunto: Encaminhamentos para acompanhar · ${d}/${m}`, "", "Gino,", "", "estes encaminhamentos das reuniões estão vencendo ou já venceram. Se quiser, encaminhe a quem é responsável; quando algo estiver feito, marque no painel (reunião, Próximos passos).", ""];
+  if (grupos.atrasados.length) L.push("## Atrasados", "", ...grupos.atrasados, "");
+  if (grupos.hoje.length) L.push("## Vencem hoje", "", ...grupos.hoje, "");
+  if (grupos.amanha.length) L.push("## Vencem amanhã", "", ...grupos.amanha, "");
+  L.push("Dante");
+  await gravarNoDropbox(env, `/Gino Terentim/DANTE/Reunioes/Para enviar/${hoje}_Encaminhamentos.md`, L.join("\n"), "overwrite");
+}
+
+async function prepararBriefings(env, origem) {
+  const cfg = await lerConfig(env);
+  if (!cfg.agenda_ics) return;
+  const r = await fetch(cfg.agenda_ics.replace(/^webcal:/i, "https:"), { headers: { accept: "text/calendar" } });
+  if (!r.ok) return;
+  const agoraMs = Date.now();
+  const eventos = lerAgenda(await r.text(), { de: new Date(agoraMs + 40 * 60000), ate: new Date(agoraMs + 130 * 60000) })
+    .filter((e) => e.link && Date.parse(e.inicio) > agoraMs + 40 * 60000 && Date.parse(e.inicio) <= agoraMs + 130 * 60000);
+  for (const e of eventos.slice(0, 3)) {
+    if (!(await marcaConfig(env, `briefing:${e.uid}|${e.inicio}`))) continue;
+    const consulta = [e.titulo, e.descricao].filter(Boolean).join(" ").slice(0, 300);
+    const memoria = await lembrarReunioes(env, e.titulo || consulta).catch(() => "");
+    const { results: atas } = await env.DB.prepare("SELECT id, titulo, ata_json FROM dante_reunioes WHERE ata_json IS NOT NULL ORDER BY id DESC LIMIT 60").all();
+    const pendentes = [];
+    for (const a of atas || []) { let j = {}; try { j = JSON.parse(a.ata_json); } catch {} (j.encaminhamentos || []).filter((x) => !x.feito).forEach((x) => pendentes.push(`#${a.id} "${a.titulo}": ${x.acao}${x.responsavel ? ` · ${x.responsavel}` : ""}${x.prazo ? ` · ${x.prazo}` : ""}`)); }
+    const dados = await chamarClaude(env, {
+      model: MODELO_ATA,
+      max_tokens: 1500,
+      system: `Você é o ${cfg.nome_robo}, colaborador de operações e conselheiro da empresa Gino Terentim. Escreva um briefing curto para o Gino ler antes da reunião: quem é o cliente ou o assunto, o que já foi conversado e decidido antes, o que está pendente (encaminhamentos), riscos e dois ou três pontos que ele deveria levar. Só use o que está nos dados; se não houver histórico, diga isso em uma linha. Português do Brasil, registro executivo, sem travessão, em Markdown com títulos curtos. Não revele valores de proposta, salários nem finanças: este texto vai por e-mail.`,
+      messages: [{ role: "user", content: `Reunião: ${e.titulo}\nQuando: ${horaBrasilia(e.inicio, true)}\nLocal ou link: ${e.local || e.link}\nDescrição do convite: ${e.descricao || "(vazia)"}\n\nReuniões anteriores relacionadas:\n${memoria || "(nada)"}\n\nEncaminhamentos ainda abertos (todas as reuniões; use só os relacionados):\n${pendentes.slice(0, 80).join("\n") || "(nenhum)"}\n\nBase da empresa (resumo):\n${String(cfg.base || "").slice(0, 20000)}` }],
+    }).catch(() => null);
+    const texto = limparTexto((dados?.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n"));
+    if (!texto) continue;
+    const L = [`Assunto: Briefing · ${e.titulo} · ${horaBrasilia(e.inicio, true)}`, "", "Gino,", "", `sua reunião "${e.titulo}" começa às ${horaBrasilia(e.inicio)}. O que vale lembrar:`, "", texto, "", `Quer que eu acompanhe? Leve o Dante pela aba Agenda: ${origem}/dante/`, "", "Dante"];
+    await gravarNoDropbox(env, `/Gino Terentim/DANTE/Reunioes/Para enviar/${dataBrasilia(Date.parse(e.inicio))}_Briefing_${String(e.uid).replace(/[^\w-]/g, "").slice(0, 24)}.md`, L.join("\n"), "overwrite");
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1206,6 +1306,17 @@ export async function apiDante(request, env, ctx, url, origem) {
     return json({ ok: true, id: reuniao.id });
   }
 
+  const me = caminho.match(/^\/api\/dante\/reunioes\/(\d+)\/encaminhamento$/);
+  if (me && metodo === "POST") {
+    const b = await request.json().catch(() => ({}));
+    const r = await env.DB.prepare("SELECT ata_json FROM dante_reunioes WHERE id = ?").bind(Number(me[1])).first();
+    let j = {}; try { j = JSON.parse(r?.ata_json || "{}"); } catch {}
+    const e = (j.encaminhamentos || [])[Number(b.indice)];
+    if (!e) return erro("Encaminhamento não encontrado.", 404);
+    e.feito = !!b.feito; e.feito_em = b.feito ? agora() : null;
+    await env.DB.prepare("UPDATE dante_reunioes SET ata_json = ? WHERE id = ?").bind(JSON.stringify(j), Number(me[1])).run();
+    return json({ ok: true });
+  }
   const m = caminho.match(/^\/api\/dante\/reunioes\/(\d+)(\/[a-z_]+)?$/);
   if (m) {
     const id = Number(m[1]);

@@ -145,8 +145,9 @@ function mudar(m, txt){ modo = m; estado.className = "estado " + m; estadoTxt.te
 const voz = document.getElementById("voz");
 let ultimo = 0, ocupado = false;
 
+let falandoId = 0;
 async function falar(it){
-  ocupado = true;
+  ocupado = true; falandoId = it.id;
   mudar("falando", "Falando");
   legenda.textContent = it.voz; legenda.classList.add("ver");
   try {
@@ -165,6 +166,13 @@ async function falar(it){
 }
 
 async function ciclo(){
+  if (ocupado && falandoId){
+    // "Dante, pare": interrompe a fala na hora
+    try {
+      const r = await fetch(api(`proxima?depois=${ultimo}`)).then((x) => x.json());
+      if ((r.parar_ate || 0) >= falandoId){ voz.pause(); voz.onended && voz.onended(); }
+    } catch {}
+  }
   if (!ocupado){
     try {
       const r = await fetch(api(`proxima?depois=${ultimo}`)).then((x) => x.json());

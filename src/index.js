@@ -4,9 +4,9 @@
 
 import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 import { apiExterna } from "./reunioes.js";
-import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
+import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.8.2";
+const VERSAO = "2.9.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -119,6 +119,19 @@ const MIGRACOES = [
   "ALTER TABLE sessoes ADD COLUMN recado_dado INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE mentor_falas ADD COLUMN fixa INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE mentor_falas ADD COLUMN pergunta_aberta INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE sessoes ADD COLUMN parar_ate INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE sessoes ADD COLUMN alerta_em INTEGER",
+  "ALTER TABLE sessoes ADD COLUMN aviso_turma INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE sessoes ADD COLUMN relatorio_em TEXT",
+  `CREATE TABLE IF NOT EXISTS mentor_ajustes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     curso_id INTEGER NOT NULL,
+     sessao_id INTEGER,
+     texto TEXT NOT NULL,
+     status TEXT NOT NULL DEFAULT 'proposto',
+     criado_em TEXT NOT NULL,
+     decidido_em TEXT
+   )`,
 ];
 
 // Estados em que o robô está (ou deve estar) na reunião agora.
@@ -155,6 +168,34 @@ async function registrarEvento(env, cursoId, sessaoId, tipo, detalhe) {
   )
     .bind(cursoId ?? null, sessaoId ?? null, tipo, detalhe ? String(detalhe).slice(0, 2000) : null, agora())
     .run();
+  if (sessaoId && /^erro/.test(tipo)) await alertarFalha(env, sessaoId, tipo, detalhe).catch(() => {});
+}
+
+// Alarme de falha em aula: avisa o professor no privado na hora (no máximo a cada 10 minutos)
+// e, na primeira vez, diz à turma que o mentor volta em instantes.
+const RE_LIMITE = /(spend|usage) limit|credit balance|billing|limite de gasto|insufficient|quota/i;
+function motivoDaFalha(detalhe) {
+  const d = String(detalhe || "");
+  if (RE_LIMITE.test(d)) return "o limite de gastos da Anthropic foi atingido. Aumente em platform.claude.com, Gastos e uso, Limites de gastos.";
+  if (/\b(529|overloaded)\b/i.test(d)) return "a Anthropic está sobrecarregada neste momento; o mentor tenta de novo sozinho.";
+  if (/\b401\b|authentication|invalid x-api-key/i.test(d)) return "a chave da Anthropic foi recusada. Confira o segredo ANTHROPIC_API_KEY na Cloudflare.";
+  if (/\b429\b|rate limit/i.test(d)) return "limite de pedidos por minuto atingido; deve voltar em instantes.";
+  return `erro técnico (${d.slice(0, 120)}).`;
+}
+async function alertarFalha(env, sessaoId, tipo, detalhe) {
+  const s = await env.DB.prepare("SELECT s.*, c.nome_robo FROM sessoes s JOIN cursos c ON c.id = s.curso_id WHERE s.id = ?").bind(sessaoId).first();
+  if (!s?.bot_id || s.status !== "ao_vivo") return;
+  const agoraMs = Date.now();
+  const grave = RE_LIMITE.test(String(detalhe || ""));
+  if (!grave && s.alerta_em && agoraMs - s.alerta_em < 10 * 60000) return;
+  const r = await env.DB.prepare("UPDATE sessoes SET alerta_em = ? WHERE id = ? AND (alerta_em IS NULL OR alerta_em = ?)").bind(agoraMs, sessaoId, s.alerta_em ?? null).run();
+  if (!r.meta?.changes) return;
+  if (s.professor_participante) await enviarNoChat(env, s.bot_id, s.professor_participante, `⚠️ Só para você: o ${s.nome_robo} falhou agora: ${motivoDaFalha(detalhe)}`).catch(() => {});
+  if (!s.aviso_turma) {
+    await env.DB.prepare("UPDATE sessoes SET aviso_turma = 1 WHERE id = ?").bind(sessaoId).run();
+    await enviarNoChat(env, s.bot_id, "everyone", `⏳ O ${s.nome_robo} teve um problema técnico e já volta. As perguntas ficam guardadas.`).catch(() => {});
+  }
+  await env.DB.prepare("INSERT INTO eventos (curso_id, sessao_id, tipo, detalhe, criado_em) VALUES (?, ?, 'alerta_falha', ?, ?)").bind(s.curso_id, sessaoId, `${tipo}: ${String(detalhe || "").slice(0, 300)}`, agora()).run();
 }
 
 // ---------------------------------------------------------------------------
@@ -801,7 +842,9 @@ async function acompanharAula(env, sessaoId) {
 // ---------------------------------------------------------------------------
 
 async function avisarProfessorReservado(env, sessaoId, texto) {
-  const s = await env.DB.prepare("SELECT bot_id, professor_participante FROM sessoes WHERE id = ?").bind(sessaoId).first();
+  const s = await env.DB.prepare("SELECT bot_id, professor_participante, curso_id FROM sessoes WHERE id = ?").bind(sessaoId).first();
+  // Todo recado reservado vira um ajuste candidato ao recado de abertura da próxima aula (o professor aprova no painel).
+  if (s && texto) await env.DB.prepare("INSERT INTO mentor_ajustes (curso_id, sessao_id, texto, status, criado_em) VALUES (?, ?, ?, 'proposto', ?)").bind(s.curso_id, sessaoId, String(texto).slice(0, 1500), agora()).run().catch(() => {});
   if (!s?.bot_id || !texto) return false;
   if (!s.professor_participante) return false; // sem saber quem é o professor, não arrisca mandar no aberto
   await enviarNoChat(env, s.bot_id, s.professor_participante, `🔒 Só para você: ${texto}`).catch(() => {});
@@ -815,6 +858,21 @@ function chamouMentor(texto, comMaoLevantada = false) {
   // Com a mão levantada, também quando o professor dá a palavra.
   if (comMaoLevantada && /\bment(or|ora)\b/.test(t) && /(levantou a mao|pode falar|pode perguntar|sua vez|a palavra e sua|fala ai)/.test(t)) return true;
   return false;
+}
+
+// Depois de dar o recado, ele não se repete nas próximas aulas.
+async function recadoEntregue(env, cursoId) {
+  await env.DB.prepare("UPDATE cursos SET recado_abertura = NULL WHERE id = ?").bind(cursoId).run();
+  await env.DB.prepare("UPDATE mentor_ajustes SET status = 'dado', decidido_em = ? WHERE curso_id = ? AND status = 'aprovado'").bind(agora(), cursoId).run();
+}
+
+// "Mentor, pare": cala na hora (a página da câmera interrompe o áudio) e descarta o que estava pensando.
+async function pararMentor(env, sessao) {
+  const max = (await env.DB.prepare("SELECT MAX(id) AS m FROM mentor_falas WHERE sessao_id = ?").bind(sessao.id).first())?.m || 0;
+  await env.DB.prepare("UPDATE sessoes SET parar_ate = ? WHERE id = ?").bind(max, sessao.id).run();
+  await env.DB.prepare("UPDATE mentor_falas SET status = 'cancelada' WHERE sessao_id = ? AND status IN ('pensando', 'pronta')").bind(sessao.id).run();
+  await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_baixada' WHERE sessao_id = ? AND status = 'mao' AND COALESCE(fixa, 0) = 0").bind(sessao.id).run();
+  await registrarEvento(env, sessao.curso_id, sessao.id, "mentor_parou", "o professor pediu para parar");
 }
 
 // Recado de abertura: logo no começo da aula, o mentor levanta a mão para um ajuste combinado com o professor.
@@ -883,8 +941,9 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     // Recado combinado (mão fixa) e o professor só deu a palavra: fala o recado como está, sem esperar o modelo.
     const soDeuAPalavra = pergunta.replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean).length <= 12;
     if (mao?.fixa && soDeuAPalavra) {
-      await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ? WHERE id = ?").bind(mao.voz, pergunta, intId).run();
+      await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ? WHERE id = ? AND status = 'pensando'").bind(mao.voz, pergunta, intId).run();
       await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
+      await recadoEntregue(env, curso.id);
       await registrarEvento(env, curso.id, sessaoId, "mentor_falou", `${pergunta.slice(0, 200)} → ${mao.voz}`);
       return;
     }
@@ -955,8 +1014,10 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
       return;
     }
     const abriuPergunta = podePerguntar && /\?\s*$/.test(voz) ? 1 : 0;
-    await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ?, pergunta_aberta = ? WHERE id = ?").bind(voz, pergunta, abriuPergunta, intId).run();
+    const pronta = await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ?, pergunta_aberta = ? WHERE id = ? AND status = 'pensando'").bind(voz, pergunta, abriuPergunta, intId).run();
+    if (!pronta.meta?.changes) return; // o professor pediu para parar
     if (mao) await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
+    if (mao?.fixa) await recadoEntregue(env, curso.id);
     await registrarEvento(env, curso.id, sessaoId, replica ? "mentor_replica" : "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
     if (privadoTxt) await avisarProfessorReservado(env, sessaoId, limparTexto(privadoTxt));
   } catch (err) {
@@ -983,7 +1044,8 @@ async function apiMentorAgente(request, env, url) {
     await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND COALESCE(fixa, 0) = 0 AND criada_em <= ?").bind(cursoId, limiteMao).run();
     await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND fixa = 1 AND criada_em <= ?").bind(cursoId, new Date(Date.now() - 60 * 60000).toISOString()).run();
     const mao = await env.DB.prepare("SELECT pergunta FROM mentor_falas WHERE curso_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
-    return json({ ok: true, fala: it || null, pensando: !!pensando?.n, mao: mao ? { tema: mao.pergunta } : null });
+    const viva = await env.DB.prepare("SELECT parar_ate FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
+    return json({ ok: true, fala: it || null, pensando: !!pensando?.n, mao: mao ? { tema: mao.pergunta } : null, parar_ate: viva?.parar_ate || 0 });
   }
   if (acao === "audio") {
     const it = await env.DB.prepare("SELECT voz FROM mentor_falas WHERE id = ? AND curso_id = ?").bind(Number(partes[4]), cursoId).first();
@@ -1103,6 +1165,9 @@ async function webhookRecall(request, env, ctx) {
       .bind(sessao.id, d.participant?.name || null, d.participant?.is_host ? 1 : 0, texto, agora(), chave)
       .run();
     const comMao = !!(await env.DB.prepare("SELECT id FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' LIMIT 1").bind(sessao.id).first());
+    const profIdP = sessao.professor_participante || (d.participant?.is_host || /\bgino\b/i.test(d.participant?.name || "") ? String(d.participant?.id) : null);
+    const ehProf = !!(d.participant?.is_host || (profIdP && String(d.participant?.id) === String(profIdP)) || /\bgino\b/i.test(d.participant?.name || ""));
+    if (ins.meta?.changes && ehProf && pedeParar(texto, "ment(?:or|ora)")) { ctx.waitUntil(pararMentor(env, sessao).catch(() => {})); return json({ ok: true }); }
     const profId = sessao.professor_participante || (d.participant?.is_host || /\bgino\b/i.test(d.participant?.name || "") ? String(d.participant?.id) : null);
     const ehProfessor = !!(d.participant?.is_host || (profId && String(d.participant?.id) === String(profId)) || /\bgino\b/i.test(d.participant?.name || ""));
     if (ins.meta?.changes && chamouMentor(texto, comMao)) ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id).catch(() => {}));
@@ -1269,6 +1334,31 @@ async function api(request, env, ctx, url) {
     const acao = m[2] || "";
     const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(id).first();
     if (!curso) return erro("Curso não encontrado.", 404);
+
+    if (acao === "/ajustes" && metodo === "GET") {
+      const { results } = await env.DB.prepare("SELECT * FROM mentor_ajustes WHERE curso_id = ? AND status IN ('proposto','aprovado') ORDER BY id DESC LIMIT 60").bind(id).all();
+      return json({ ok: true, ajustes: results || [], recado: curso.recado_abertura || "" });
+    }
+    if (acao === "/ajustes_decidir" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const st = b.status === "recusado" ? "recusado" : b.status === "proposto" ? "proposto" : null;
+      if (!st || !b.id) return erro("Diga qual ajuste e o que fazer.");
+      await env.DB.prepare("UPDATE mentor_ajustes SET status = ?, decidido_em = ? WHERE id = ? AND curso_id = ?").bind(st, agora(), Number(b.id), id).run();
+      return json({ ok: true });
+    }
+    if (acao === "/ajustes_recado" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const ids = (b.ids || []).map(Number).filter(Boolean);
+      if (!ids.length) return erro("Marque pelo menos um ajuste.");
+      const { results } = await env.DB.prepare(`SELECT id, texto FROM mentor_ajustes WHERE curso_id = ? AND id IN (${ids.map(() => "?").join(",")})`).bind(id, ...ids).all();
+      if (!results?.length) return erro("Ajustes não encontrados.");
+      const recado = await montarRecado(env, curso, results.map((r) => r.texto));
+      if (!recado) return erro("Não consegui montar o recado. Tente de novo.");
+      await env.DB.prepare("UPDATE cursos SET recado_abertura = ? WHERE id = ?").bind(recado, id).run();
+      await env.DB.prepare(`UPDATE mentor_ajustes SET status = 'aprovado', decidido_em = ? WHERE curso_id = ? AND id IN (${ids.map(() => "?").join(",")})`).bind(agora(), id, ...ids).run();
+      await registrarEvento(env, id, null, "recado_montado", recado);
+      return json({ ok: true, recado });
+    }
 
     if (!acao && metodo === "GET") {
       const { results: sessoes } = await env.DB.prepare(
@@ -1570,6 +1660,10 @@ async function api(request, env, ctx, url) {
     }
 
     // Recupera perguntas que ficaram sem resposta por erro (por exemplo, limite da API): responde às N mais relevantes.
+    if (acao === "/relatorio" && metodo === "POST") {
+      const r = await gerarRelatorioAula(env, id, url.origin);
+      return r ? json({ ok: true, ...r }) : erro("Sessão sem mensagens nem transcrição.");
+    }
     if (acao === "/recuperar" && metodo === "POST") {
       const b = await request.json().catch(() => ({}));
       const limite = Math.min(Number(b.limite) || 5, 8);
@@ -1648,12 +1742,94 @@ async function api(request, env, ctx, url) {
 // Entrada
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Relatório pós-aula: vai por e-mail ao professor (pela pasta DANTE/Reunioes/Para enviar)
+// ---------------------------------------------------------------------------
+async function gerarRelatorioAula(env, sessaoId, origem = "https://zoom-mentor-ao-vivo.gino-bd3.workers.dev") {
+  const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(sessaoId).first();
+  const curso = sessao ? await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first() : null;
+  if (!curso) return null;
+  // A mesma aula pode ter mais de uma entrada do robô (quando ele sai e volta): junta todas as da mesma noite.
+  const ref = Date.parse(sessao.fim || sessao.inicio || agora());
+  const { results: irmas } = await env.DB.prepare("SELECT id, inicio, fim FROM sessoes WHERE curso_id = ? AND bot_id IS NOT NULL AND status IN ('encerrada','erro')").bind(curso.id).all();
+  const ids = (irmas || []).filter((x) => Math.abs(Date.parse(x.fim || x.inicio || 0) - ref) < 5 * 3600000).map((x) => x.id);
+  if (!ids.includes(sessaoId)) ids.push(sessaoId);
+  const marc = ids.map(() => "?").join(",");
+  const { results: msgs } = await env.DB.prepare(`SELECT autor, autor_anfitriao, destino, texto, recebida_em, decisao, resposta, erro FROM mensagens WHERE sessao_id IN (${marc}) ORDER BY recebida_em`).bind(...ids).all();
+  const { results: vozes } = await env.DB.prepare(`SELECT pergunta, voz, status FROM mentor_falas WHERE sessao_id IN (${marc}) AND voz IS NOT NULL ORDER BY id`).bind(...ids).all();
+  const { results: ajustes } = await env.DB.prepare("SELECT texto FROM mentor_ajustes WHERE curso_id = ? AND status = 'proposto' ORDER BY id").bind(curso.id).all();
+  const { results: aula } = await env.DB.prepare(`SELECT autor, texto, anfitriao FROM aula_falas WHERE sessao_id IN (${marc}) ORDER BY recebida_em`).bind(...ids).all();
+  if (!(msgs || []).length && !(aula || []).length) return null;
+  const linhaMsg = (m) => `[${horaBrasilia(m.recebida_em)}] ${m.autor || "?"}${m.autor_anfitriao ? " (professor)" : ""}${m.destino && !/everyone/i.test(m.destino) ? " (privado)" : ""}: ${m.texto}` +
+    (m.erro ? `  >> SEM RESPOSTA (falha: ${String(m.erro).slice(0, 60)})` : m.resposta ? `  >> mentor respondeu: ${String(m.resposta).slice(0, 160)}` : m.decisao ? `  >> mentor decidiu: ${m.decisao}` : "");
+  const falaAula = (aula || []).map((f) => `${f.anfitriao ? "Professor" : f.autor || "?"}: ${f.texto}`).join("\n").slice(-60000);
+  const data = horaBrasilia(sessao.inicio || sessao.agendada_para || agora(), true);
+  const dados = await chamarClaudeDante(env, {
+    model: curso.modelo || MODELO_PADRAO,
+    max_tokens: 4000,
+    system: `Você é o ${curso.nome_robo}, assistente do curso "${curso.nome}" do professor Gino Terentim. Escreva o relatório da aula para o professor, em português do Brasil, registro executivo, sem travessão. Seja factual: só o que está no chat e na transcrição. Chame as pessoas pelo nome como aparece no chat.`,
+    messages: [{ role: "user", content:
+      `Chat da aula:\n${(msgs || []).map(linhaMsg).join("\n").slice(-120000)}\n\nO que o mentor falou em voz:\n${(vozes || []).map((v) => `- ${v.voz}`).join("\n") || "(nada)"}\n\nTrechos da transcrição da aula (pode ter erros):\n${falaAula || "(sem transcrição)"}\n\n` +
+      `Responda pela ferramenta "relatorio".` }],
+    tools: [{ name: "relatorio", description: "Relatório da aula.", input_schema: { type: "object", properties: {
+      resumo: { type: "string", description: "Uma frase sobre a aula." },
+      sem_resposta: { type: "array", items: { type: "string" }, description: "Perguntas do chat que ficaram sem resposta (do mentor ou do professor), com o nome de quem perguntou." },
+      duvidas_recorrentes: { type: "array", items: { type: "string" }, description: "Dúvidas que se repetiram ou que muita gente errou, com o conceito por trás." },
+      pedidos_de_ajuda: { type: "array", items: { type: "string" }, description: "Quem pediu ajuda ou teve problema (acesso, link, simulado, certificado), com o nome e o que precisa." },
+      retomar: { type: "array", items: { type: "string" }, description: "Temas a retomar no próximo encontro, com o motivo." },
+      destaques: { type: "array", items: { type: "string" }, description: "Bons momentos: comentários e elogios da turma (sem exagero)." },
+    }, required: ["resumo"] } }],
+    tool_choice: { type: "auto" },
+  });
+  const r = (dados?.content || []).find((b) => b.type === "tool_use")?.input || {};
+  const lista = (t, itens) => (itens?.length ? [`## ${t}`, "", ...itens.map((x) => `- ${limparTexto(x)}`), ""] : []);
+  const L = [`Assunto: Relatório da aula · ${curso.nome} · ${data.slice(0, 10)}`, "", "Gino,", "", `segue o relatório da aula de ${data}.`, ""];
+  if (r.resumo) L.push(`**Em uma frase:** ${limparTexto(r.resumo)}`, "");
+  L.push(...lista("Perguntas que ficaram sem resposta", r.sem_resposta), ...lista("Dúvidas que se repetiram", r.duvidas_recorrentes), ...lista("Quem pediu ajuda", r.pedidos_de_ajuda), ...lista("Para retomar no próximo encontro", r.retomar), ...lista("Destaques", r.destaques));
+  if (ajustes?.length) L.push("## Ajustes para o recado de abertura", "", "O mentor anotou estes pontos no privado durante a aula. Se quiser que ele os traga no começo da próxima aula, aprove no painel (curso, seção Ajustes):", "", ...ajustes.map((a) => `- ${a.texto}`), "");
+  L.push(`Painel do curso: ${origem}/#/curso/${curso.id}`, "", curso.nome_robo);
+  const nome = `${(sessao.inicio || agora()).slice(0, 10)}_Relatorio-aula-${sessao.id}.md`;
+  const ok = await gravarNoDropbox(env, `/Gino Terentim/DANTE/Reunioes/Para enviar/${nome}`, L.join("\n"), "overwrite");
+  await env.DB.prepare(`UPDATE sessoes SET relatorio_em = ? WHERE id IN (${marc})`).bind(agora(), ...ids).run();
+  await registrarEvento(env, curso.id, sessaoId, "relatorio_aula", nome);
+  return { nome, texto: L.join("\n"), ok };
+}
+
+async function rotinasMentor(env) {
+  // Relatório das aulas que terminaram nas últimas 12 horas (uma vez por aula).
+  // Espera 20 minutos depois do fim (o robô pode voltar à mesma aula) e nenhuma entrada do curso aberta.
+  const { results } = await env.DB.prepare("SELECT s.id FROM sessoes s WHERE s.status = 'encerrada' AND s.relatorio_em IS NULL AND s.fim > ? AND s.fim < ? AND s.bot_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sessoes o WHERE o.curso_id = s.curso_id AND o.status IN ('ao_vivo','entrando','sala_de_espera')) ORDER BY s.id DESC LIMIT 1")
+    .bind(new Date(Date.now() - 12 * 3600000).toISOString(), new Date(Date.now() - 20 * 60000).toISOString()).all();
+  for (const s of results || []) await gerarRelatorioAula(env, s.id).then(async (r) => {
+    if (!r) await env.DB.prepare("UPDATE sessoes SET relatorio_em = 'vazio' WHERE id = ?").bind(s.id).run();
+  }).catch(async (e) => {
+    await env.DB.prepare("UPDATE sessoes SET relatorio_em = ? WHERE id = ?").bind("erro " + agora(), s.id).run();
+    await registrarEvento(env, null, null, "erro_relatorio", String(e.message || e).slice(0, 300));
+  });
+}
+
+// Recado de abertura montado a partir dos ajustes aprovados pelo professor.
+async function montarRecado(env, curso, textos) {
+  const dados = await chamarClaudeDante(env, {
+    model: curso.modelo || MODELO_PADRAO,
+    max_tokens: 800,
+    system: `Você é o ${curso.nome_robo}, assistente do curso "${curso.nome}". Escreva o que você vai FALAR em voz, ao vivo, quando o professor Gino lhe der a palavra no começo da aula, para trazer os ajustes abaixo. Tom: colega respeitoso que reforça a autoridade do professor; nunca diga que ele errou, diga "um ajuste rápido de ontem" e apresente o dado certo. Comece agradecendo a palavra e termine com "Era isso, pode seguir!". Entre 40 e 110 palavras, frases curtas, sem listas, sem travessão.`,
+    messages: [{ role: "user", content: `Ajustes aprovados pelo professor:\n${textos.map((t) => `- ${t}`).join("\n")}\n\nResponda só com o texto falado.` }],
+  });
+  return limparTexto((dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join(" ")).replace(/\s+/g, " ").trim();
+}
+
 export default {
   // A cada 5 minutos: confere com a Recall as reuniões do Dante que estão abertas (e gera a ata das que terminaram).
   async scheduled(evento, env, ctx) {
     await garantirEsquema(env);
     const { results } = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE status IN ('entrando','sala_de_espera','ao_vivo','agendada') AND bot_id IS NOT NULL").all();
     for (const r of results || []) await sincronizarDante(env, ctx, r, true).catch(() => {});
+    // Sessões do mentor que ficaram abertas sem notícia: confere com a Recall (para o relatório sair na hora certa).
+    const { results: abertas } = await env.DB.prepare("SELECT * FROM sessoes WHERE status IN ('ao_vivo','entrando','sala_de_espera') AND bot_id IS NOT NULL").all();
+    for (const s of abertas || []) await sincronizarSessao(env, s).catch(() => {});
+    ctx.waitUntil(rotinasMentor(env).catch(() => {}));
+    ctx.waitUntil(rotinasDante(env).catch(() => {}));
   },
   async fetch(request, env, ctx) {
     const url = new URL(request.url);

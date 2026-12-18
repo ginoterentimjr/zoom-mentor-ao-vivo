@@ -191,6 +191,34 @@ const duracao = (a, b) => { if (!a) return "—"; const ms = (b ? new Date(b) : 
 
 function toast(t, ms = 2600) { const el = $("#toast"); el.textContent = t; el.classList.remove("oculto"); clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add("oculto"), ms); }
 
+async function carregarAjustes(c){
+  const caixa = document.getElementById("ajustes"); if (!caixa) return;
+  try {
+    const r = await chamar(`/api/cursos/${c.id}/ajustes`);
+    const prop = r.ajustes.filter((a) => a.status === "proposto");
+    caixa.innerHTML = `<label class="rotulo">Ajustes para a próxima aula</label>
+      <div class="ajuda">O que o mentor anotou para você no privado. Marque o que ele deve trazer no começo da próxima aula: ele levanta a mão logo depois da sua abertura e fala quando você der a palavra.</div>
+      ${prop.length ? `<ul class="lista-agenda">${prop.map((a) => `<li><label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer;flex:1"><input type="checkbox" data-ajuste="${a.id}"> <span>${esc(a.texto)}<br><small class="ajuda" style="margin:0">${esc(fmtAgenda(a.criado_em))}</small></span></label><button class="btn btn-pequeno" data-recusar="${a.id}">Descartar</button></li>`).join("")}</ul>
+      <button class="btn btn-principal btn-pequeno" id="montar-recado">Montar o recado com os marcados</button>` : `<div class="ajuda">Nenhum ajuste novo.</div>`}
+      <label class="rotulo" style="margin-top:14px">Recado de abertura</label>
+      <textarea class="campo" id="recado" rows="4" placeholder="Vazio: o mentor não levanta a mão no começo da aula.">${esc(r.recado)}</textarea>
+      <div style="display:flex;gap:8px;margin-top:8px"><button class="btn btn-pequeno" id="salvar-recado">Salvar o recado</button><button class="btn btn-pequeno" id="limpar-recado">Limpar</button></div>`;
+    caixa.querySelectorAll("[data-recusar]").forEach((b) => b.onclick = async () => { await chamar(`/api/cursos/${c.id}/ajustes_decidir`, { method: "POST", body: JSON.stringify({ id: b.dataset.recusar, status: "recusado" }) }); carregarAjustes(c); });
+    const mont = document.getElementById("montar-recado");
+    if (mont) mont.onclick = async () => {
+      const ids = [...caixa.querySelectorAll("[data-ajuste]:checked")].map((x) => x.dataset.ajuste);
+      if (!ids.length) return toast("Marque pelo menos um ajuste.");
+      mont.disabled = true; mont.textContent = "Montando…";
+      try { await chamar(`/api/cursos/${c.id}/ajustes_recado`, { method: "POST", body: JSON.stringify({ ids }) }); toast("Recado pronto. Confira e ajuste o texto se quiser.", 6000); }
+      catch (e) { toast(e.message, 7000); }
+      carregarAjustes(c);
+    };
+    const salvar = async (txt) => { await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify({ recado_abertura: txt }) }); toast(txt ? "Recado salvo." : "Recado apagado."); carregarAjustes(c); };
+    document.getElementById("salvar-recado").onclick = () => salvar(document.getElementById("recado").value.trim());
+    document.getElementById("limpar-recado").onclick = () => salvar("");
+  } catch (e) { caixa.innerHTML = `<div class="ajuda">${esc(e.message)}</div>`; }
+}
+
 async function chamar(caminho, opcoes = {}) {
   const r = await fetch(caminho, { credentials: "same-origin", headers: { "content-type": "application/json" }, ...opcoes });
   if (r.status === 401 && !caminho.endsWith("/login")) { mostrarLogin(); throw new Error("Sessão encerrada."); }
@@ -424,6 +452,9 @@ function desenharCabecalhoCurso() {
         ${agendadas.some((s) => (s.config_robo || `${s.avatar || "foto"}|chat`) !== `${c.avatar_animado !== 0 ? "animado" : "foto"}|${c.acompanhar_aula ? "audio" : "chat"}|v2|${c.nome_robo}`) ? `<button class="btn btn-pequeno btn-principal" id="renovar">Atualizar as entradas agendadas</button>` : ""}
       </div>
     </div>`);
+  // Ajustes anotados pelo mentor (recados reservados) e o recado de abertura da próxima aula
+  $("#cab-curso").insertAdjacentHTML("beforeend", `<div class="cartao" id="ajustes" style="margin:-4px 0 18px"><label class="rotulo">Ajustes para a próxima aula</label><div class="ajuda">Carregando…</div></div>`);
+  carregarAjustes(c);
   $("#avatar-animado").onchange = async (ev) => {
     try {
       await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify({ avatar_animado: ev.target.checked }) });

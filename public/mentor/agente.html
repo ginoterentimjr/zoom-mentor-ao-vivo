@@ -56,9 +56,14 @@ let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
 const audio = document.getElementById("voz");
 function prepararAnalise(){} // o áudio toca direto, como no Dante (sem AudioContext, que pode ficar mudo)
 async function buscarFala(){
-  if (!CURSO || !TOKEN || falando) return;
+  if (!CURSO || !TOKEN) return;
   try {
     const r = await fetch(`/api/mentor-agente/${CURSO}/proxima?depois=${ultimaFala}&t=${encodeURIComponent(TOKEN)}`, { cache: "no-store" }).then((x) => x.json());
+    // "Mentor, pare": interrompe a fala na hora
+    if (falando){
+      if ((r.parar_ate || 0) >= ultimaFala){ audio.pause(); audio.onended && audio.onended(); }
+      return;
+    }
     pensandoVoz = !!r.pensando;
     maoLevantada = !!r.mao;
     document.getElementById("mao").classList.toggle("ver", maoLevantada && !falando && !r.fala);

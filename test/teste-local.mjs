@@ -332,6 +332,22 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
     assert.equal(px.j.fala?.voz, recado, "falou o recado combinado");
     assert.equal(globalThis.chamadasVoz, vozAntes, "sem chamar o modelo");
     assert.equal(px.j.mao, null, "mão abaixada");
+    // O recado não se repete na aula seguinte
+    let cj = await req(`/api/cursos/${cursoId}/ajustes`);
+    assert.equal(cj.j.recado, "", "recado apagado depois de dado");
+    assert.ok(cj.j.ajustes.length >= 1, "recados reservados viram ajustes");
+    // "Mentor, pare": cala na hora
+    await req(`/api/mentor-agente/${cid}/falou/${px.j.fala.id}?t=${encodeURIComponent(tk)}`, { method: "POST" });
+    globalThis.vozResposta = "Uma dica longa de prova sobre o Sprint Backlog e a Meta da Sprint para a turma inteira.";
+    await fala("Gino Terentim", "E aí, mentor, traz outra dica", true, 80);
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    const idFala = px.j.fala.id;
+    await fala("Gino Terentim", "Mentor, pare.", true, 81);
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=${idFala}&t=${encodeURIComponent(tk)}`);
+    assert.ok(px.j.parar_ate >= idFala, "a página recebe a ordem de parar");
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    assert.equal(px.j.fala, null, "fala cancelada");
+    globalThis.vozResposta = null;
   }
   await req(`/api/sessoes/${sidAula}/sair`, { method: "POST" });
   await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: false } });

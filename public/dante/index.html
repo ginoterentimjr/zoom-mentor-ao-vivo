@@ -464,7 +464,7 @@ async function paginaReuniao(id) {
           <textarea class="campo" id="dossie" style="margin-top:12px">${esc(r.dossie || "")}</textarea>
           <div class="linha-acoes"><span class="espaco"></span><button class="btn btn-pequeno btn-tinta" id="salvar-dossie">Salvar dossiê</button></div></div>
         ${(() => { let j = {}; try { j = JSON.parse(r.ata_json || "{}"); } catch {} return (j.encaminhamentos?.length || j.agendamentos?.length) ? `<div class="cartao"><div class="sobrancelha">04 · Encaminhamentos</div><h2>Próximos <em>passos</em></h2>
-          ${(j.encaminhamentos || []).map((e) => `<div class="item"><div class="t"><b>${esc(e.acao)}</b><small>${esc([e.responsavel, e.prazo].filter(Boolean).join(" · "))}</small></div></div>`).join("")}
+          ${(j.encaminhamentos || []).map((e, i) => `<div class="item"><label style="display:flex;gap:10px;align-items:flex-start;cursor:pointer"><input type="checkbox" data-feito="${i}" ${e.feito ? "checked" : ""} style="margin-top:4px"><div class="t"><b style="${e.feito ? "text-decoration:line-through;opacity:.6" : ""}">${esc(e.acao)}</b><small>${esc([e.responsavel, e.prazo].filter(Boolean).join(" · "))}${e.feito ? " · feito" : ""}</small></div></label></div>`).join("")}
           ${(j.agendamentos || []).map((a) => `<div class="item"><div class="t"><b>${esc(a.titulo)}</b><small>${fmtData(a.inicio)}${a.conflitos?.length ? ` · choca com ${esc(a.conflitos.join("; "))}` : ""}</small></div>${a.link ? `<a class="btn btn-pequeno btn-laranja" target="_blank" href="${esc(a.link)}">Adicionar à agenda</a>` : ""}</div>`).join("")}</div>` : ""; })()}
         ${r.ata ? `<div class="cartao"><div class="sobrancelha">05 · Ata</div><h2>Ata da <em>reunião</em></h2><div class="ata" style="margin-top:12px">${esc(r.ata)}</div></div>` : ""}
       </section>
@@ -473,6 +473,10 @@ async function paginaReuniao(id) {
   $("#baixar") && ($("#baixar").onclick = async () => { await chamar(`/api/dante/reunioes/${id}/baixar_mao`, { method: "POST" }); paginaReuniao(id); });
   $("#sair") && ($("#sair").onclick = async () => { await chamar(`/api/dante/reunioes/${id}/sair`, { method: "POST" }); paginaReuniao(id); });
   $("#ata") && ($("#ata").onclick = async (ev) => { ev.target.disabled = true; ev.target.textContent = "Escrevendo a ata..."; try { await chamar(`/api/dante/reunioes/${id}/ata`, { method: "POST" }); } catch (e) { toast(e.message, 5000); } paginaReuniao(id); });
+  document.querySelectorAll("[data-feito]").forEach((cx) => cx.onchange = async () => {
+    try { await chamar(`/api/dante/reunioes/${id}/encaminhamento`, { method: "POST", body: JSON.stringify({ indice: Number(cx.dataset.feito), feito: cx.checked }) }); toast(cx.checked ? "Marcado como feito." : "Reaberto."); paginaReuniao(id); }
+    catch (e) { toast(e.message, 5000); }
+  });
   $("#salvar-dossie").onclick = async () => { await chamar(`/api/dante/reunioes/${id}`, { method: "PATCH", body: JSON.stringify({ dossie: $("#dossie").value }) }); toast("Dossiê salvo."); };
   $("#testar").onclick = () => testar($("#teste").value, $("#res-teste"), $("#testar"));
   clearInterval(relogio);
