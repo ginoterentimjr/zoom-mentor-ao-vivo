@@ -43,8 +43,14 @@ globalThis.fetch = async (url, op = {}) => {
     const txt = JSON.parse(op.body).messages[0].content;
     return new Response(JSON.stringify({ model: "claude-haiku-5-5", content: [{ type: "text", text: /de SP|parab/i.test(txt) ? "SOCIAL" : "ANALISAR" }], usage: { input_tokens: 80, output_tokens: 2 } }), { status: 200 });
   }
+  if (String(url).includes("api.anthropic.com") && /Feche essa conversa/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
+    globalThis.replicas = (globalThis.replicas || 0) + 1;
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "v2", name: "decidir", input: { decisao: "responder", motivo: "", resposta: "Faz todo sentido, Gino. E na prova lembre: a Meta da Sprint é o compromisso do Sprint Backlog." } }], usage: {} }), { status: 200 });
+  }
   if (String(url).includes("api.anthropic.com") && /CHAMADO EM VOZ/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
     globalThis.pedidoMentorVoz = JSON.parse(op.body);
+    globalThis.chamadasVoz = (globalThis.chamadasVoz || 0) + 1;
+    if (globalThis.vozResposta) return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "v3", name: "decidir", input: { decisao: "responder", motivo: "", resposta: globalThis.vozResposta } }], usage: {} }), { status: 200 });
     return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "v1", name: "decidir", input: { decisao: "responder", motivo: "PRIVADO: tudo certo por aqui.", resposta: "O principal insight para mim foi que o Scrum Master cuida da eficácia do time — e não das tarefas. Ele serve ao time, à organização e ao Product Owner, e mede o seu sucesso pelo quanto o time melhora a cada Sprint." } }], usage: {} }), { status: 200 });
   }
   if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "intervir")) {
@@ -292,14 +298,40 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
     assert.equal(px.j.fala, null);
     assert.equal((await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=errado`)).status, 401, "token errado bloqueado");
     await fala("Gino Terentim", "E aí, mentor, qual foi o principal insight da aula para você?", true, 50);
-    assert.match(globalThis.pedidoMentorVoz.messages[0].content, /CHAMADO EM VOZ/);
-    assert.match(globalThis.pedidoMentorVoz.messages[0].content, /eficácia/);
+    assert.match(JSON.stringify(globalThis.pedidoMentorVoz.messages[0].content), /CHAMADO EM VOZ/);
+    assert.match(JSON.stringify(globalThis.pedidoMentorVoz.messages[0].content), /eficácia/);
     px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
     assert.ok(px.j.fala && /insight/.test(px.j.fala.voz) && !/—/.test(px.j.fala.voz), "fala pronta, sem travessão");
     const falou = await req(`/api/mentor-agente/${cid}/falou/${px.j.fala.id}?t=${encodeURIComponent(tk)}`, { method: "POST" });
     assert.equal(falou.status, 200);
     px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
     assert.equal(px.j.fala, null, "não repete a fala");
+    // Pergunta ao professor e réplica única
+    globalThis.vozResposta = "Boa, Gino! Uma pegadinha clássica: o Sprint Backlog é dos Developers. E você, já viu time tratar a Meta da Sprint como lista de tarefas?";
+    await fala("Gino Terentim", "E aí, mentor, traz uma dica pra turma", true, 60);
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    assert.ok(/\?$/.test(px.j.fala.voz), "terminou com pergunta");
+    await req(`/api/mentor-agente/${cid}/falou/${px.j.fala.id}?t=${encodeURIComponent(tk)}`, { method: "POST" });
+    await fala("Gino Terentim", "Já vi sim, muitas vezes, principalmente em times novos.", true, 61);
+    assert.equal(globalThis.replicas, 1, "fechou a conversa com uma réplica");
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    assert.ok(px.j.fala && /compromisso/.test(px.j.fala.voz), "réplica pronta");
+    await req(`/api/mentor-agente/${cid}/falou/${px.j.fala.id}?t=${encodeURIComponent(tk)}`, { method: "POST" });
+    await fala("Gino Terentim", "Então vamos seguir para o próximo tema.", true, 62);
+    assert.equal(globalThis.replicas, 1, "não vira conversa longa");
+    globalThis.vozResposta = null;
+    // Recado de abertura: a mão sobe sozinha e o recado sai sem esperar o modelo
+    const recado = "Gino, obrigado pela palavra. Um ajuste rápido de ontem: o livro é do Jeff Sutherland.";
+    await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { recado_abertura: recado } });
+    for (let k = 0; k < 4; k++) await fala("Gino Terentim", "Seguimos com o conteúdo de hoje, pessoal.", true, 63 + k);
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    assert.ok(px.j.mao && /ontem/.test(px.j.mao.tema), "mão levantada para o recado");
+    const vozAntes = globalThis.chamadasVoz;
+    await fala("Gino Terentim", "E aí, mentor, você levantou a mão, pode falar", true, 70);
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
+    assert.equal(px.j.fala?.voz, recado, "falou o recado combinado");
+    assert.equal(globalThis.chamadasVoz, vozAntes, "sem chamar o modelo");
+    assert.equal(px.j.mao, null, "mão abaixada");
   }
   await req(`/api/sessoes/${sidAula}/sair`, { method: "POST" });
   await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: false } });
@@ -307,7 +339,8 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
 // O relógio de Brasília chega à Claude
 {
   const pedidoClaude = chamadas.filter((x) => x.url.includes("anthropic")).at(-1).corpo;
-  assert.match(pedidoClaude.messages[0].content, /^Agora: .* \(horário de Brasília\)/);
+  const conteudo = pedidoClaude.messages[0].content;
+  assert.match(typeof conteudo === "string" ? conteudo : conteudo.map((c) => c.text).join("\n"), /Agora: .* \(horário de Brasília\)/);
   assert.match(pedidoClaude.system[0].text, /INSTRUÇÕES DO AGENTE/);
 }
 

@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.17";
+const VERSAO = "2.8.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -115,6 +115,10 @@ const MIGRACOES = [
   "ALTER TABLE sessoes ADD COLUMN aula_postagens INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE cursos ADD COLUMN token_agente TEXT",
   "ALTER TABLE sessoes ADD COLUMN professor_participante TEXT",
+  "ALTER TABLE cursos ADD COLUMN recado_abertura TEXT",
+  "ALTER TABLE sessoes ADD COLUMN recado_dado INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE mentor_falas ADD COLUMN fixa INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE mentor_falas ADD COLUMN pergunta_aberta INTEGER NOT NULL DEFAULT 0",
 ];
 
 // Estados em que o robô está (ou deve estar) na reunião agora.
@@ -719,9 +723,14 @@ async function acompanharAula(env, sessaoId) {
     "SELECT detalhe, criado_em FROM eventos WHERE sessao_id = ? AND tipo = 'intervencao_aula' ORDER BY id"
   ).bind(sessaoId).all().catch(() => ({ results: [] }));
   const transcricao = (falas || []).map((f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`).join("\n");
-  const maosUsadas = (await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status LIKE 'mao%'").bind(sessaoId).first())?.n || 0;
-  const maoAberta = await env.DB.prepare("SELECT id FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' AND criada_em > ?").bind(sessaoId, new Date(Date.now() - 8 * 60000).toISOString()).first();
+  const maosUsadas = (await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status LIKE 'mao%' AND COALESCE(fixa, 0) = 0").bind(sessaoId).first())?.n || 0;
+  const maoAberta = await env.DB.prepare("SELECT id FROM mentor_falas WHERE sessao_id = ? AND status = 'mao'").bind(sessaoId).first();
   const maosRestantes = maoAberta ? 0 : Math.max(0, 2 - maosUsadas);
+  // Combinado com o Gino (17/12/2026): a mão sobe uma ou duas vezes por aula, com dica de prova ou conexão importante.
+  const ultimaMao = await env.DB.prepare("SELECT criada_em FROM mentor_falas WHERE sessao_id = ? AND status LIKE 'mao%' AND COALESCE(fixa, 0) = 0 ORDER BY id DESC LIMIT 1").bind(sessaoId).first();
+  const minutosAula = falas?.length ? (Date.now() - new Date((await env.DB.prepare("SELECT MIN(recebida_em) AS m FROM aula_falas WHERE sessao_id = ?").bind(sessaoId).first())?.m || agora()).getTime()) / 60000 : 0;
+  const desdeUltimaMao = ultimaMao ? (Date.now() - new Date(ultimaMao.criada_em).getTime()) / 60000 : 999;
+  const horaDaMao = maosRestantes > 0 && desdeUltimaMao >= 35 && ((maosUsadas === 0 && minutosAula >= 30) || (maosUsadas === 1 && minutosAula >= 95));
   const linhasChat = (chat || []).map((m) => `[${horaBrasilia(m.recebida_em)}] ${m.autor || "?"}: ${m.texto}${m.resposta ? `\n[${horaBrasilia(m.resposta_em || m.recebida_em)}] ${curso.nome_robo}: ${m.resposta}` : ""}`).join("\n");
   const pedido =
     `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
@@ -729,7 +738,9 @@ async function acompanharAula(env, sessaoId) {
     `Tipos que valem: "💡 Curiosidade:" (um fato interessante e verdadeiro do caderno ou da teoria), "🎯 Dica de prova:" (como o ponto costuma cair na prova de certificação, com a pegadinha comum), "📘 No Guia:" (o que o guia oficial diz exatamente sobre o ponto), "🔎 Para aprofundar:" (um recurso do caderno). Também vale esclarecer uma dúvida que alguém disse em voz alta e que ficou sem resposta.\n` +
     `Se o professor disse algo que pareça impreciso, NUNCA publique nem levante a mão sobre isso: use "reservado_professor", com o texto curto e respeitoso, que vai só para ele no privado.\n` +
     `Regras: publique só quando for claramente útil para o momento; na dúvida, "nada". Nunca responda a uma pergunta que o professor fez à turma, nunca antecipe resposta de atividade, caso ou revelação que o professor ainda vai fazer (siga as instruções do caderno sobre o que não revelar), nunca corrija o professor em público, não repita o que o professor acabou de dizer nem o que você já publicou. Até 350 caracteres, comece com o rótulo do tipo, sem travessão, sem o nome do caderno.\n\n` +
-    (maosRestantes > 0
+    (horaDaMao
+      ? `HORA DE LEVANTAR A MÃO. Combinado com o professor: você levanta a mão uma ou duas vezes por aula para trazer, em voz, uma dica de prova valiosa ou uma conexão importante com o que ele acabou de ensinar. Este é o momento: escolha "levantar_mao" com a contribuição mais útil sobre o conteúdo recente, algo NOVO que o professor ainda não disse (uma pegadinha clássica da prova, o que o Guia diz literalmente, uma conexão com outro conceito). Só escolha "nada" se o momento for impróprio agora: atividade ou exercício em andamento, simulado ou quiz, intervalo, professor fazendo uma pergunta à turma ou lendo respostas. Em "texto", o que você vai falar quando ele lhe der a palavra (20 a 40 segundos, falado, sem listas); em "tema", o assunto em poucas palavras.\n\n`
+      : maosRestantes > 0
       ? `LEVANTAR A MÃO (decisão "levantar_mao"): só para algo BEM importante que mereça ser dito em voz para a turma (uma conexão poderosa, um alerta de prova essencial, um equívoco que a turma está cometendo). Escreva em "texto" o que você vai falar quando o professor lhe der a palavra (20 a 40 segundos, falado, sem listas) e em "tema" o assunto em poucas palavras. Restam ${maosRestantes} nesta aula; o normal é usar no máximo duas por aula, espaçadas.\n\n`
       : "") +
     `O que você já publicou nesta aula:\n${(feitas || []).map((f) => `- ${f.detalhe}`).join("\n") || "(nada)"}\n\n` +
@@ -806,7 +817,40 @@ function chamouMentor(texto, comMaoLevantada = false) {
   return false;
 }
 
-async function atenderMentorPorVoz(env, sessaoId, falaId) {
+// Recado de abertura: logo no começo da aula, o mentor levanta a mão para um ajuste combinado com o professor.
+async function talvezLevantarMaoDoRecado(env, sessao, curso) {
+  if (!curso?.recado_abertura || sessao.recado_dado) return;
+  const n = (await env.DB.prepare("SELECT COUNT(*) AS n FROM aula_falas WHERE sessao_id = ? AND anfitriao = 1").bind(sessao.id).first())?.n || 0;
+  if (n < 12) return; // deixa o professor abrir a aula antes
+  const r = await env.DB.prepare("UPDATE sessoes SET recado_dado = 1 WHERE id = ? AND recado_dado = 0").bind(sessao.id).run();
+  if (!r.meta?.changes) return;
+  await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, voz, status, fixa, criada_em) VALUES (?, ?, ?, ?, 'mao', 1, ?)")
+    .bind(sessao.id, curso.id, "um ponto do encontro de ontem", curso.recado_abertura, agora()).run();
+  if (sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", `✋ ${curso.nome_robo} levantou a mão: tem um ponto do encontro de ontem.`).catch(() => {});
+  await registrarEvento(env, curso.id, sessao.id, "mentor_levantou_mao", `recado de abertura: ${curso.recado_abertura.slice(0, 200)}`);
+}
+
+// O professor respondeu à pergunta que o mentor lhe fez? Então o mentor fecha a conversa, uma vez só.
+async function talvezReplica(env, sessao, fala, participanteId, ehProfessor) {
+  if (!ehProfessor) return false;
+  const limite = new Date(Date.now() - 75000).toISOString();
+  const aberta = await env.DB.prepare("SELECT id FROM mentor_falas WHERE sessao_id = ? AND pergunta_aberta = 1 AND status = 'falada' AND falada_em > ? ORDER BY id DESC LIMIT 1").bind(sessao.id, limite).first();
+  if (!aberta) return false;
+  const r = await env.DB.prepare("UPDATE mentor_falas SET pergunta_aberta = 0 WHERE id = ? AND pergunta_aberta = 1").bind(aberta.id).run();
+  return !!r.meta?.changes;
+}
+
+function blocosDaTranscricao(falas) {
+  // Parte antiga em blocos fixos (fica em cache entre uma chamada e outra); parte recente à parte.
+  const linha = (f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`;
+  const BLOCO = 150;
+  const corte = Math.floor(falas.length / BLOCO) * BLOCO;
+  const inicio = Math.max(0, corte - BLOCO * 6);
+  return { antiga: falas.slice(inicio, corte).map(linha).join("\n"), recente: falas.slice(corte).map(linha).join("\n") };
+}
+
+async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
+  const replica = !!opcoes.replica;
   const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(sessaoId).first();
   const curso = sessao ? await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first() : null;
   if (!curso) return;
@@ -819,45 +863,70 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
   const intId = ins.meta.last_row_id;
   try {
     // Espera a pessoa terminar: o professor chama ("Ei, mentor") e faz a pergunta em seguida, às vezes com pausa.
-    // Junta as falas seguintes da mesma pessoa até 2,5 s de silêncio (no máximo 10 s).
+    // Junta as falas seguintes da mesma pessoa até 1,8 s de silêncio (no máximo 9 s).
     const inicioEspera = Date.now();
     let depois = [];
     let ultimaChegada = Date.now();
     let qtd = 0;
-    while (Date.now() - inicioEspera < 10000) {
-      await new Promise((r) => setTimeout(r, 700));
+    while (Date.now() - inicioEspera < 9000) {
+      await new Promise((r) => setTimeout(r, 600));
       const { results } = await env.DB.prepare("SELECT id, texto FROM aula_falas WHERE sessao_id = ? AND id > ? AND autor IS ? ORDER BY id LIMIT 12").bind(sessaoId, falaId, fala?.autor ?? null).all();
       depois = results || [];
       if (depois.length !== qtd) { qtd = depois.length; ultimaChegada = Date.now(); }
       const palavras = [fala?.texto, ...depois.map((d) => d.texto)].join(" ").split(/\s+/).filter(Boolean).length;
       const silencio = Date.now() - ultimaChegada;
-      if (silencio > 2500 && (palavras >= 6 || Date.now() - inicioEspera > 6000)) break;
+      if (silencio > 1800 && (palavras >= 6 || Date.now() - inicioEspera > 5000)) break;
     }
     const pergunta = [fala?.texto, ...depois.map((d) => d.texto)].filter(Boolean).join(" ").replace(/\s+/g, " ");
-    const { results: falas } = await env.DB.prepare("SELECT * FROM (SELECT * FROM aula_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 900) ORDER BY id").bind(sessaoId).all();
-    const transcricao = (falas || []).map((f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`).join("\n").slice(-90000);
-    const mao = await env.DB.prepare("SELECT * FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' AND criada_em > ? ORDER BY id DESC LIMIT 1").bind(sessaoId, new Date(Date.now() - 8 * 60000).toISOString()).first();
-    const pedido =
-      `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
-      `Transcrição automática da aula até agora (pode ter erros de reconhecimento):\n${transcricao}\n\n` +
-      `CHAMADO EM VOZ para você, de ${fala?.autor || "o professor"}: ${pergunta}\n\n` +
-      (mao ? `Você está com a mão levantada para falar sobre ${mao.pergunta}. O que você preparou: ${mao.voz}\nSe o professor está lhe dando a palavra ("você levantou a mão", "pode falar"), diga isso agora, atualizado pelo que foi dito desde então.\n\n` : "") +
-      `Você foi chamado pelo nome na aula e vai responder EM VOZ, ao vivo, para a turma inteira. Fale como um colega de turma brilhante e simpático: frases curtas, naturais, sem listas, sem emojis, sem markdown, sem travessão, de 20 a 45 segundos (no máximo 110 palavras). ` +
-      `Responda exatamente ao que foi pedido (o principal insight, uma pergunta de prova, um desafio para a turma), com base no que você ouviu da aula e no caderno. Em voz, nunca contrarie nem corrija o professor: reforce o que ele ensinou; qualquer ressalva vai em "privado". Pode citar o que alguém disse na aula. Não revele resposta de atividade ou caso que o professor ainda não revelou. O professor chamou você pelo nome: responda SEMPRE, em voz, mesmo que a pergunta seja curta, informal ou em tom de brincadeira (nesse caso, responda com bom humor e traga um insight ou uma dica da aula). Ignore aqui a instrução sobre a ferramenta "decidir": responda só com o texto exato que você vai falar, sem rótulos, sem aspas. Se tiver uma ressalva que só o professor deve ouvir, coloque-a numa última linha começando com "PRIVADO:".`;
-    // Mesmo formato do chat (ferramenta "decidir"), que este modelo segue bem; com uma segunda tentativa se vier curta.
+    const mao = replica ? null : await env.DB.prepare("SELECT * FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(sessaoId).first();
+
+    // Recado combinado (mão fixa) e o professor só deu a palavra: fala o recado como está, sem esperar o modelo.
+    const soDeuAPalavra = pergunta.replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean).length <= 12;
+    if (mao?.fixa && soDeuAPalavra) {
+      await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ? WHERE id = ?").bind(mao.voz, pergunta, intId).run();
+      await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
+      await registrarEvento(env, curso.id, sessaoId, "mentor_falou", `${pergunta.slice(0, 200)} → ${mao.voz}`);
+      return;
+    }
+
+    const { results: todas } = await env.DB.prepare("SELECT * FROM aula_falas WHERE sessao_id = ? ORDER BY id").bind(sessaoId).all();
+    const { antiga, recente: recenteTxt } = blocosDaTranscricao(todas || []);
+    const { results: jaFalou } = await env.DB.prepare("SELECT voz FROM mentor_falas WHERE sessao_id = ? AND status IN ('falada', 'pronta') AND voz IS NOT NULL ORDER BY id DESC LIMIT 6").bind(sessaoId).all();
+    const perguntasFeitas = (await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND voz LIKE '%?'").bind(sessaoId).first())?.n || 0;
+    const podePerguntar = !replica && perguntasFeitas < 3;
+    const comum =
+      `Em voz, nunca contrarie nem corrija o professor: reforce o que ele ensinou; qualquer ressalva vai em "motivo", começando com "PRIVADO:". ` +
+      `NÃO repita nem parafraseie o que o professor acabou de dizer, nem o que você já falou nesta aula: traga algo NOVO (um exemplo concreto, uma pegadinha clássica da prova, o que o Guia diz literalmente, uma conexão com outro conceito, um número que a turma precisa decorar). ` +
+      `Fale como um colega de turma brilhante e simpático: frases curtas e naturais, sem listas, sem emojis, sem markdown, sem travessão. Não revele resposta de atividade ou caso que o professor ainda não revelou.`;
+    const pedido = replica
+      ? `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\nVocê fez uma pergunta ao professor e ele acabou de responder: "${pergunta}"\n\n` +
+        `Feche essa conversa em voz, em uma ou duas frases (no máximo 45 palavras): reconheça a resposta dele e acrescente uma ideia nova curta. NÃO faça outra pergunta. ${comum}`
+      : `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
+        `CHAMADO EM VOZ para você, de ${fala?.autor || "o professor"}: ${pergunta}\n\n` +
+        (mao?.fixa ? `Você está com a mão levantada para um recado combinado com o professor sobre o encontro de ontem. O recado: ${mao.voz}\nSe ele está lhe dando a palavra, diga esse recado. Se ele fez outra pergunta, responda e termine com o recado, em poucas palavras.\n\n`
+          : mao ? `Você está com a mão levantada para falar sobre ${mao.pergunta}. O que você preparou: ${mao.voz}\nSe o professor está lhe dando a palavra ("você levantou a mão", "pode falar"), diga isso agora, atualizado pelo que foi dito desde então.\n\n` : "") +
+        `O que você já falou em voz nesta aula (não repita):\n${(jaFalou || []).map((j) => `- ${j.voz}`).join("\n") || "(nada)"}\n\n` +
+        `Você foi chamado pelo nome e vai responder EM VOZ, ao vivo, para a turma inteira, de 20 a 40 segundos (de 40 a 90 palavras). Responda exatamente ao que foi pedido, com base no que ouviu da aula e no caderno. ${comum} ` +
+        `O professor chamou você pelo nome: responda SEMPRE, mesmo que a pergunta seja curta ou em tom de brincadeira. ` +
+        (podePerguntar ? `Se enriquecer a conversa, você pode terminar com UMA pergunta curta ao professor (no máximo uma; não faça isso toda vez). ` : `Não termine com pergunta.`);
     const pedirVoz = async (reforco) => {
       const resp = await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify({
           model: curso.modelo || env.MODELO || MODELO_PADRAO,
-          max_tokens: 1200,
+          max_tokens: 700,
           system: [
             { type: "text", text: instrucoesFixas(curso) },
             { type: "text", text: `CADERNO DO CURSO\n\n${curso.caderno || "(vazio)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
           ],
-          messages: [{ role: "user", content: pedido.replace(/Ignore aqui a instrução[\s\S]*$/, "") +
-            `Registre pela ferramenta "decidir" com decisao "responder" e, em "resposta", o texto exato que você vai FALAR (de 50 a 110 palavras, frases completas, sem listas, sem emojis). Se tiver uma ressalva só para o professor, coloque-a em "motivo" começando com "PRIVADO:".${reforco ? " ATENÇÃO: a tentativa anterior veio curta demais; agora traga a resposta completa." : ""}` }],
+          messages: [{
+            role: "user",
+            content: [
+              ...(antiga ? [{ type: "text", text: `Transcrição automática da aula (parte anterior; pode ter erros de reconhecimento):\n${antiga}`, cache_control: { type: "ephemeral" } }] : []),
+              { type: "text", text: `Transcrição mais recente:\n${recenteTxt || "(nada)"}\n\n${pedido}\n\nRegistre pela ferramenta "decidir" com decisao "responder" e, em "resposta", o texto exato que você vai FALAR.${reforco ? " ATENÇÃO: a tentativa anterior veio curta demais; agora traga a resposta completa." : ""}` },
+            ],
+          }],
           tools: [{
             name: "decidir",
             description: "Registra a resposta falada do mentor.",
@@ -876,20 +945,20 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
       return saida;
     };
     let saida = await pedirVoz(false);
-    if (String(saida.resposta || "").trim().split(/\s+/).length < 15 && Date.now() - inicioEspera < 17000) saida = await pedirVoz(true);
+    const minimo = replica ? 6 : 15;
+    if (String(saida.resposta || "").trim().split(/\s+/).length < minimo && Date.now() - inicioEspera < 17000) saida = await pedirVoz(true);
     const privadoTxt = /^PRIVADO:/i.test(String(saida.motivo || "")) ? String(saida.motivo).replace(/^PRIVADO:\s*/i, "") : "";
-    const e = { voz: saida.resposta || "", privado: privadoTxt };
-    const voz = limparTexto(e.voz || "").replace(/[*_#]/g, "").slice(0, 1200);
+    let voz = limparTexto(saida.resposta || "").replace(/[*_#]/g, "").slice(0, 1200);
+    if (!podePerguntar && /\?\s*$/.test(voz)) voz = voz.replace(/\s*[^.!?]*\?\s*$/, "").trim() || voz;
     if (!voz) {
       await env.DB.prepare("UPDATE mentor_falas SET status = 'sem_voz', pergunta = ? WHERE id = ?").bind(pergunta, intId).run();
       return;
     }
-    await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ? WHERE id = ?").bind(voz, pergunta, intId).run();
+    const abriuPergunta = podePerguntar && /\?\s*$/.test(voz) ? 1 : 0;
+    await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ?, pergunta_aberta = ? WHERE id = ?").bind(voz, pergunta, abriuPergunta, intId).run();
     if (mao) await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
-    await registrarEvento(env, curso.id, sessaoId, "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
-    const chat = limparTexto(e.chat || "");
-    if (chat && sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", chat).catch(() => {});
-    if (e.privado) await avisarProfessorReservado(env, sessaoId, limparTexto(e.privado));
+    await registrarEvento(env, curso.id, sessaoId, replica ? "mentor_replica" : "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
+    if (privadoTxt) await avisarProfessorReservado(env, sessaoId, limparTexto(privadoTxt));
   } catch (err) {
     await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = ? WHERE id = ?").bind(String(err.message || err).slice(0, 300), intId).run();
     await registrarEvento(env, curso.id, sessaoId, "erro_mentor_voz", String(err.message || err).slice(0, 300));
@@ -910,8 +979,9 @@ async function apiMentorAgente(request, env, url) {
       .first();
     await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = 'tempo esgotado' WHERE status = 'pensando' AND criada_em < ?").bind(new Date(Date.now() - 45000).toISOString()).run();
     const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE curso_id = ? AND status = 'pensando'").bind(cursoId).first();
-    const limiteMao = new Date(Date.now() - 8 * 60000).toISOString();
-    await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND criada_em <= ?").bind(cursoId, limiteMao).run();
+    const limiteMao = new Date(Date.now() - 10 * 60000).toISOString();
+    await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND COALESCE(fixa, 0) = 0 AND criada_em <= ?").bind(cursoId, limiteMao).run();
+    await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND fixa = 1 AND criada_em <= ?").bind(cursoId, new Date(Date.now() - 60 * 60000).toISOString()).run();
     const mao = await env.DB.prepare("SELECT pergunta FROM mentor_falas WHERE curso_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
     return json({ ok: true, fala: it || null, pensando: !!pensando?.n, mao: mao ? { tema: mao.pergunta } : null });
   }
@@ -1033,8 +1103,11 @@ async function webhookRecall(request, env, ctx) {
       .bind(sessao.id, d.participant?.name || null, d.participant?.is_host ? 1 : 0, texto, agora(), chave)
       .run();
     const comMao = !!(await env.DB.prepare("SELECT id FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' LIMIT 1").bind(sessao.id).first());
+    const profId = sessao.professor_participante || (d.participant?.is_host || /\bgino\b/i.test(d.participant?.name || "") ? String(d.participant?.id) : null);
+    const ehProfessor = !!(d.participant?.is_host || (profId && String(d.participant?.id) === String(profId)) || /\bgino\b/i.test(d.participant?.name || ""));
     if (ins.meta?.changes && chamouMentor(texto, comMao)) ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id).catch(() => {}));
-    else if (ins.meta?.changes && curso.acompanhar_aula) ctx.waitUntil(acompanharAula(env, sessao.id).catch(() => {}));
+    else if (ins.meta?.changes && (await talvezReplica(env, sessao, texto, d.participant?.id, ehProfessor))) ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id, { replica: true }).catch(() => {}));
+    else if (ins.meta?.changes && curso.acompanhar_aula) ctx.waitUntil(Promise.all([talvezLevantarMaoDoRecado(env, sessao, curso), acompanharAula(env, sessao.id)]).catch(() => {}));
     return json({ ok: true });
   }
 
@@ -1086,7 +1159,7 @@ async function webhookRecall(request, env, ctx) {
 // API do painel
 // ---------------------------------------------------------------------------
 
-const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado", "avatar_animado", "acompanhar_aula"];
+const CAMPOS_EDITAVEIS = ["nome", "sigla", "nome_robo", "zoom_link", "modo", "modelo", "mensagem_entrada", "avisar_professor", "apresentar_quem_chega", "arquivado", "avatar_animado", "acompanhar_aula", "recado_abertura"];
 
 function linkZoomValido(link) {
   try {
@@ -1232,6 +1305,7 @@ async function api(request, env, ctx, url) {
         if (campo === "zoom_link" && v && !linkZoomValido(v)) return erro("O link precisa ser de uma reunião do Zoom (https://...zoom.us/...).");
         if (campo === "nome_robo") v = String(v || "").trim().slice(0, 100) || curso.nome_robo;
         if (campo === "sigla") v = String(v || "").trim().toUpperCase() || curso.sigla;
+        if (campo === "recado_abertura") v = String(v || "").trim().slice(0, 1500);
         if (campo === "avisar_professor" || campo === "arquivado" || campo === "apresentar_quem_chega" || campo === "avatar_animado" || campo === "acompanhar_aula") v = v ? 1 : 0;
         mudancas.push(`${campo} = ?`);
         valores.push(v === "" ? null : v);
