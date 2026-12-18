@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.9.3";
+const VERSAO = "2.10.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -123,6 +123,8 @@ const MIGRACOES = [
   "ALTER TABLE sessoes ADD COLUMN alerta_em INTEGER",
   "ALTER TABLE sessoes ADD COLUMN aviso_turma INTEGER NOT NULL DEFAULT 0",
   "ALTER TABLE sessoes ADD COLUMN relatorio_em TEXT",
+  "ALTER TABLE cursos ADD COLUMN token_atalho TEXT",
+  "ALTER TABLE mentor_falas ADD COLUMN origem TEXT",
   `CREATE TABLE IF NOT EXISTS mentor_ajustes (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      curso_id INTEGER NOT NULL,
@@ -898,6 +900,15 @@ async function talvezReplica(env, sessao, fala, participanteId, ehProfessor) {
   return !!r.meta?.changes;
 }
 
+// Atalhos (Stream Deck): o professor aperta uma tecla e o mentor prepara a fala, sem ninguém ouvir o chamado.
+const ATALHOS = {
+  insight: { rotulo: "Insight", pedido: "Traga UM insight novo e não óbvio sobre o que está sendo discutido agora: uma ideia que faça a turma enxergar o assunto de outro ângulo." },
+  pergunta: { rotulo: "Pergunta à turma", pedido: "Faça UMA pergunta provocativa para a TURMA refletir sobre o que está sendo discutido agora (não para o professor). Prefira a pergunta que liga o conceito à prática de quem está na sala. Termine com a pergunta e convide a turma a responder no chat." },
+  exemplo: { rotulo: "Exemplo real", pedido: "Dê UM exemplo concreto do mundo do trabalho (produto, time, empresa genérica, sem citar nomes de empresas reais) que ilustre exatamente o que acabou de ser explicado." },
+  pegadinha: { rotulo: "Pegadinha", pedido: "Traga UMA pegadinha sobre o assunto que está sendo discutido agora: o erro mais comum de quem aplica esse conceito, ou, se o caderno mostra que o curso prepara para uma prova ou certificação, como a questão costuma vir, qual resposta parece certa e por que a certa é outra, com a fonte oficial." },
+  amarrar: { rotulo: "Amarrar o tema", pedido: "Amarre o que foi visto nos últimos minutos em no máximo três ideias curtas, com palavras suas, e termine com a ideia que a turma não pode esquecer." },
+};
+
 function blocosDaTranscricao(falas) {
   // Parte antiga em blocos fixos (fica em cache entre uma chamada e outra); parte recente à parte.
   const linha = (f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`;
@@ -909,6 +920,7 @@ function blocosDaTranscricao(falas) {
 
 async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
   const replica = !!opcoes.replica;
+  const atalho = ATALHOS[opcoes.comando] || null;
   const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE id = ?").bind(sessaoId).first();
   const curso = sessao ? await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first() : null;
   if (!curso) return;
@@ -916,8 +928,9 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
   await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = 'tempo esgotado' WHERE status = 'pensando' AND criada_em < ?").bind(new Date(Date.now() - 45000).toISOString()).run();
   const recente = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status = 'pensando'").bind(sessaoId).first();
   if (recente?.n) return; // já está pensando numa resposta
-  const fala = await env.DB.prepare("SELECT * FROM aula_falas WHERE id = ?").bind(falaId).first();
-  const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, criada_em) VALUES (?, ?, ?, 'pensando', ?)").bind(sessaoId, curso.id, fala?.texto || "", agora()).run();
+  const fala = falaId ? await env.DB.prepare("SELECT * FROM aula_falas WHERE id = ?").bind(falaId).first() : null;
+  const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, origem, criada_em) VALUES (?, ?, ?, 'pensando', ?, ?)")
+    .bind(sessaoId, curso.id, atalho ? `atalho: ${atalho.rotulo}` : fala?.texto || "", atalho ? "atalho" : null, agora()).run();
   const intId = ins.meta.last_row_id;
   try {
     // Espera a pessoa terminar: o professor chama ("Ei, mentor") e faz a pergunta em seguida, às vezes com pausa.
@@ -926,7 +939,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     let depois = [];
     let ultimaChegada = Date.now();
     let qtd = 0;
-    while (Date.now() - inicioEspera < 9000) {
+    while (!atalho && Date.now() - inicioEspera < 9000) {
       await new Promise((r) => setTimeout(r, 600));
       const { results } = await env.DB.prepare("SELECT id, texto FROM aula_falas WHERE sessao_id = ? AND id > ? AND autor IS ? ORDER BY id LIMIT 12").bind(sessaoId, falaId, fala?.autor ?? null).all();
       depois = results || [];
@@ -935,8 +948,8 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
       const silencio = Date.now() - ultimaChegada;
       if (silencio > 1800 && (palavras >= 6 || Date.now() - inicioEspera > 5000)) break;
     }
-    const pergunta = [fala?.texto, ...depois.map((d) => d.texto)].filter(Boolean).join(" ").replace(/\s+/g, " ");
-    const mao = replica ? null : await env.DB.prepare("SELECT * FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(sessaoId).first();
+    const pergunta = atalho ? `atalho: ${atalho.rotulo}` : [fala?.texto, ...depois.map((d) => d.texto)].filter(Boolean).join(" ").replace(/\s+/g, " ");
+    const mao = replica || atalho ? null : await env.DB.prepare("SELECT * FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(sessaoId).first();
 
     // Recado combinado (mão fixa) e o professor só deu a palavra: fala o recado como está, sem esperar o modelo.
     const soDeuAPalavra = pergunta.replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean).length <= 12;
@@ -952,12 +965,21 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     const { antiga, recente: recenteTxt } = blocosDaTranscricao(todas || []);
     const { results: jaFalou } = await env.DB.prepare("SELECT voz FROM mentor_falas WHERE sessao_id = ? AND status IN ('falada', 'pronta') AND voz IS NOT NULL ORDER BY id DESC LIMIT 6").bind(sessaoId).all();
     const perguntasFeitas = (await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND voz LIKE '%?'").bind(sessaoId).first())?.n || 0;
-    const podePerguntar = !replica && perguntasFeitas < 3;
+    const podePerguntar = !replica && !atalho && perguntasFeitas < 3;
     const comum =
       `Em voz, nunca contrarie nem corrija o professor: reforce o que ele ensinou; qualquer ressalva vai em "motivo", começando com "PRIVADO:". ` +
       `NÃO repita nem parafraseie o que o professor acabou de dizer, nem o que você já falou nesta aula: traga algo NOVO (um exemplo concreto, uma pegadinha clássica da prova, o que o Guia diz literalmente, uma conexão com outro conceito, um número que a turma precisa decorar). ` +
       `Fale como um colega de turma brilhante e simpático: frases curtas e naturais, sem listas, sem emojis, sem markdown, sem travessão. Não revele resposta de atividade ou caso que o professor ainda não revelou.`;
-    const pedido = replica
+    const pedido = atalho
+      ? `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
+        `O professor acionou você por um ATALHO silencioso: a turma não ouviu ele chamar você, então você entra na conversa por iniciativa própria. ` +
+        `O que ele pediu: ${atalho.pedido}\n\n` +
+        `Abra com uma entrada curta e natural, de quem pede licença para contribuir (por exemplo chamando o professor pelo primeiro nome, "..., aproveitando esse ponto", ou "Turma, um detalhe que vale ouro aqui"; varie, não use sempre a mesma). ` +
+        `Baseie-se no que está sendo discutido AGORA, no fim da transcrição.\n\n` +
+        `O que você já falou em voz nesta aula (não repita):\n${(jaFalou || []).map((j) => `- ${j.voz}`).join("\n") || "(nada)"}\n\n` +
+        `Fale EM VOZ, ao vivo, para a turma inteira, de 25 a 45 segundos (de 55 a 100 palavras). ${comum} ` +
+        (opcoes.comando === "pergunta" ? "" : "Não termine com pergunta ao professor.")
+      : replica
       ? `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\nVocê fez uma pergunta ao professor e ele acabou de responder: "${pergunta}"\n\n` +
         `Feche essa conversa em voz, em uma ou duas frases (no máximo 45 palavras): reconheça a resposta dele e acrescente uma ideia nova curta. NÃO faça outra pergunta. ${comum}`
       : `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
@@ -1008,7 +1030,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     if (String(saida.resposta || "").trim().split(/\s+/).length < minimo && Date.now() - inicioEspera < 17000) saida = await pedirVoz(true);
     const privadoTxt = /^PRIVADO:/i.test(String(saida.motivo || "")) ? String(saida.motivo).replace(/^PRIVADO:\s*/i, "") : "";
     let voz = limparTexto(saida.resposta || "").replace(/[*_#]/g, "").slice(0, 1200);
-    if (!podePerguntar && /\?\s*$/.test(voz)) voz = voz.replace(/\s*[^.!?]*\?\s*$/, "").trim() || voz;
+    if (!podePerguntar && opcoes.comando !== "pergunta" && /\?\s*$/.test(voz)) voz = voz.replace(/\s*[^.!?]*\?\s*$/, "").trim() || voz;
     if (!voz) {
       await env.DB.prepare("UPDATE mentor_falas SET status = 'sem_voz', pergunta = ? WHERE id = ?").bind(pergunta, intId).run();
       return;
@@ -1018,7 +1040,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     if (!pronta.meta?.changes) return; // o professor pediu para parar
     if (mao) await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
     if (mao?.fixa) await recadoEntregue(env, curso.id);
-    await registrarEvento(env, curso.id, sessaoId, replica ? "mentor_replica" : "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
+    await registrarEvento(env, curso.id, sessaoId, atalho ? "mentor_atalho" : replica ? "mentor_replica" : "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
     if (privadoTxt) await avisarProfessorReservado(env, sessaoId, limparTexto(privadoTxt));
   } catch (err) {
     await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = ? WHERE id = ?").bind(String(err.message || err).slice(0, 300), intId).run();
@@ -1035,17 +1057,17 @@ async function apiMentorAgente(request, env, url) {
   if (!curso?.token_agente || url.searchParams.get("t") !== curso.token_agente) return erro("não autorizado", 401);
   if (acao === "proxima") {
     const depois = Number(url.searchParams.get("depois") || 0);
-    const it = await env.DB.prepare("SELECT id, voz FROM mentor_falas WHERE curso_id = ? AND status = 'pronta' AND id > ? AND criada_em > ? ORDER BY id LIMIT 1")
+    const it = await env.DB.prepare("SELECT id, voz, origem FROM mentor_falas WHERE curso_id = ? AND status = 'pronta' AND id > ? AND criada_em > ? ORDER BY id LIMIT 1")
       .bind(cursoId, depois, new Date(Date.now() - 10 * 60000).toISOString())
       .first();
     await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = 'tempo esgotado' WHERE status = 'pensando' AND criada_em < ?").bind(new Date(Date.now() - 45000).toISOString()).run();
-    const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE curso_id = ? AND status = 'pensando'").bind(cursoId).first();
+    const pensando = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(CASE WHEN origem = 'atalho' THEN 1 ELSE 0 END) AS a FROM mentor_falas WHERE curso_id = ? AND status = 'pensando'").bind(cursoId).first();
     const limiteMao = new Date(Date.now() - 10 * 60000).toISOString();
     await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND COALESCE(fixa, 0) = 0 AND criada_em <= ?").bind(cursoId, limiteMao).run();
     await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND fixa = 1 AND criada_em <= ?").bind(cursoId, new Date(Date.now() - 60 * 60000).toISOString()).run();
     const mao = await env.DB.prepare("SELECT pergunta FROM mentor_falas WHERE curso_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
     const viva = await env.DB.prepare("SELECT parar_ate FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
-    return json({ ok: true, fala: it || null, pensando: !!pensando?.n, mao: mao ? { tema: mao.pergunta } : null, parar_ate: viva?.parar_ate || 0 });
+    return json({ ok: true, fala: it || null, pensando: !!pensando?.n, atalho: pensando?.a ? "preparando" : null, mao: mao ? { tema: mao.pergunta } : null, parar_ate: viva?.parar_ate || 0 });
   }
   if (acao === "audio") {
     const it = await env.DB.prepare("SELECT voz FROM mentor_falas WHERE id = ? AND curso_id = ?").bind(Number(partes[4]), cursoId).first();
@@ -1060,6 +1082,26 @@ async function apiMentorAgente(request, env, url) {
     return json({ ok: true });
   }
   return erro("rota desconhecida", 404);
+}
+
+// /atalho/{cursoId}/{comando}?k=token — chamado pelo Stream Deck (pedido GET em segundo plano).
+async function apiAtalho(request, env, ctx, url) {
+  const [, , cursoTxt, comando] = url.pathname.split("/");
+  const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(Number(cursoTxt)).first();
+  if (!curso?.token_atalho || url.searchParams.get("k") !== curso.token_atalho) return erro("não autorizado", 401);
+  const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(curso.id).first();
+  if (!sessao) return json({ ok: false, estado: "sem_aula", mensagem: "O mentor não está numa aula agora." });
+  if (comando === "pare") {
+    await pararMentor(env, sessao);
+    return json({ ok: true, estado: "parou" });
+  }
+  if (!ATALHOS[comando]) return erro("comando desconhecido", 404);
+  const ocupado = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND (status = 'pensando' AND criada_em > ? OR status = 'pronta' AND criada_em > ?)")
+    .bind(sessao.id, new Date(Date.now() - 45000).toISOString(), new Date(Date.now() - 3 * 60000).toISOString()).first();
+  if (ocupado?.n) return json({ ok: false, estado: "ocupado", mensagem: "O mentor já está preparando ou dando uma fala." });
+  ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, null, { comando }).catch(() => {}));
+  await registrarEvento(env, curso.id, sessao.id, "atalho", ATALHOS[comando].rotulo);
+  return json({ ok: true, estado: "preparando", comando: ATALHOS[comando].rotulo });
 }
 
 async function processarMensagem(env, mensagemId) {
@@ -1351,6 +1393,20 @@ async function api(request, env, ctx, url) {
       const ok = await gravarNoDropbox(env, b.caminho, bytes, "overwrite");
       await registrarEvento(env, id, null, "audio_resumo", `${b.caminho} (${bytes.length} bytes)`);
       return ok ? json({ ok: true, bytes: bytes.length, caminho: b.caminho }) : erro("Não consegui gravar no Dropbox.", 502);
+    }
+    // Endereços dos atalhos do Stream Deck (o token é criado aqui e só aparece no painel).
+    if (acao === "/atalhos" && (metodo === "GET" || metodo === "POST")) {
+      const b = metodo === "POST" ? await request.json().catch(() => ({})) : {};
+      let token = curso.token_atalho;
+      if (metodo === "POST" && (b.novo || !token)) {
+        token = bytesParaBase64Url(crypto.getRandomValues(new Uint8Array(18)));
+        await env.DB.prepare("UPDATE cursos SET token_atalho = ? WHERE id = ?").bind(token, id).run();
+      }
+      if (!token) return json({ ok: true, atalhos: [] });
+      const base = `${url.origin}/atalho/${id}`;
+      const atalhos = [...Object.entries(ATALHOS).map(([k, v]) => ({ comando: k, rotulo: v.rotulo })), { comando: "pare", rotulo: "Parar" }]
+        .map((a) => ({ ...a, url: `${base}/${a.comando}?k=${token}` }));
+      return json({ ok: true, atalhos });
     }
     if (acao === "/ajustes" && metodo === "GET") {
       const { results } = await env.DB.prepare("SELECT * FROM mentor_ajustes WHERE curso_id = ? AND status IN ('proposto','aprovado') ORDER BY id DESC LIMIT 60").bind(id).all();
@@ -1868,6 +1924,10 @@ export default {
       if (url.pathname.startsWith("/api/mentor-agente/")) {
         await garantirEsquema(env);
         return await apiMentorAgente(request, env, url);
+      }
+      if (url.pathname.startsWith("/atalho/")) {
+        await garantirEsquema(env);
+        return await apiAtalho(request, env, ctx, url);
       }
       if (url.pathname.startsWith("/api/dante-externo/")) {
         await garantirEsquema(env);

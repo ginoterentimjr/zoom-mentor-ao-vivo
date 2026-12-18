@@ -53,33 +53,58 @@ const prm = new URLSearchParams(location.search);
 const CURSO = prm.get("c"), TOKEN = prm.get("t");
 let maoLevantada = false;
 let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
+// Sinal combinado com o professor (atalho do Stream Deck): o cristal do cajado fica âmbar enquanto
+// o mentor prepara a fala e verde, piscando, nos segundos antes de ele começar a falar.
+let sinal = null, preRoll = false;
+const ANTECEDENCIA = 2500;
 const audio = document.getElementById("voz");
 function prepararAnalise(){} // o áudio toca direto, como no Dante (sem AudioContext, que pode ficar mudo)
 async function buscarFala(){
   if (!CURSO || !TOKEN) return;
   try {
     const r = await fetch(`/api/mentor-agente/${CURSO}/proxima?depois=${ultimaFala}&t=${encodeURIComponent(TOKEN)}`, { cache: "no-store" }).then((x) => x.json());
-    // "Mentor, pare": interrompe a fala na hora
-    if (falando){
-      if ((r.parar_ate || 0) >= ultimaFala){ audio.pause(); audio.onended && audio.onended(); }
+    // "Mentor, pare": interrompe a fala na hora (também durante o aviso verde)
+    if (falando || preRoll){
+      if ((r.parar_ate || 0) >= ultimaFala){
+        if (preRoll){ preRoll = false; sinal = null; audio.removeAttribute("src"); }
+        if (falando){ audio.pause(); audio.onended && audio.onended(); }
+      }
       return;
     }
-    pensandoVoz = !!r.pensando;
+    pensandoVoz = !!r.pensando && !r.atalho; // pedido por atalho: sem "Pensando na resposta" na tela
+    sinal = r.atalho ? "preparando" : null;
     maoLevantada = !!r.mao;
     document.getElementById("mao").classList.toggle("ver", maoLevantada && !falando && !r.fala);
     if (r.fala){
       ultimaFala = r.fala.id;
-      falando = true;
-      prepararAnalise();
-      audio.src = `/api/mentor-agente/${CURSO}/audio/${r.fala.id}?t=${encodeURIComponent(TOKEN)}`;
-      audio.muted = false; audio.volume = 1;
-      try { await audio.play(); } catch (e) { falando = false; console.log("play falhou", e); }
-      audio.onended = audio.onerror = () => {
-        falando = false;
-        fetch(`/api/mentor-agente/${CURSO}/falou/${r.fala.id}?t=${encodeURIComponent(TOKEN)}`, { method: "POST" }).catch(() => {});
-      };
+      const src = `/api/mentor-agente/${CURSO}/audio/${r.fala.id}?t=${encodeURIComponent(TOKEN)}`;
+      if (r.fala.origem === "atalho"){
+        // Aviso verde: o áudio já vai carregando e a fala começa depois da antecedência combinada.
+        preRoll = true; sinal = "pronto";
+        audio.src = src; audio.load();
+        const id = r.fala.id, inicio = Date.now();
+        const esperar = () => {
+          if (!preRoll || ultimaFala !== id) return;
+          const pronto = audio.readyState >= 3 || Date.now() - inicio > 12000;
+          if (Date.now() - inicio < ANTECEDENCIA || !pronto){ setTimeout(esperar, 150); return; }
+          preRoll = false; sinal = null;
+          tocar(id, null);
+        };
+        setTimeout(esperar, 150);
+      } else tocar(r.fala.id, src);
     }
   } catch {}
+}
+async function tocar(id, src){
+  falando = true;
+  prepararAnalise();
+  if (src) audio.src = src;
+  audio.muted = false; audio.volume = 1;
+  audio.onended = audio.onerror = () => {
+    falando = false;
+    fetch(`/api/mentor-agente/${CURSO}/falou/${id}?t=${encodeURIComponent(TOKEN)}`, { method: "POST" }).catch(() => {});
+  };
+  try { await audio.play(); } catch (e) { falando = false; console.log("play falhou", e); }
 }
 setInterval(buscarFala, 900);
 
@@ -213,6 +238,15 @@ function quadro(agora){
   const gc = x.createRadialGradient(CRISTAL.x, CRISTAL.y, 2, CRISTAL.x, CRISTAL.y, 46);
   gc.addColorStop(0, `rgba(190,140,255,${pulso})`); gc.addColorStop(.5, `rgba(140,90,240,${pulso * .35})`); gc.addColorStop(1, "rgba(120,70,220,0)");
   x.fillStyle = gc; x.beginPath(); x.arc(CRISTAL.x, CRISTAL.y, 46, 0, 6.283); x.fill();
+  if (sinal){
+    // âmbar: preparando; verde piscando: vai falar
+    const verde = sinal === "pronto";
+    const ps = verde ? .55 + .45 * Math.abs(Math.sin(t * 6.5)) : .45 + .3 * (Math.sin(t * 2.6) * .5 + .5);
+    const cor = verde ? "80,235,120" : "255,176,48";
+    const gs = x.createRadialGradient(CRISTAL.x, CRISTAL.y, 1, CRISTAL.x, CRISTAL.y, 58);
+    gs.addColorStop(0, `rgba(${cor},${ps})`); gs.addColorStop(.35, `rgba(${cor},${ps * .6})`); gs.addColorStop(1, `rgba(${cor},0)`);
+    x.fillStyle = gs; x.beginPath(); x.arc(CRISTAL.x, CRISTAL.y, 58, 0, 6.283); x.fill();
+  }
   x.restore();
 
   // Luz que corre pelo anel

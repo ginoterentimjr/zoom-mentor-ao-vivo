@@ -47,7 +47,7 @@ globalThis.fetch = async (url, op = {}) => {
     globalThis.replicas = (globalThis.replicas || 0) + 1;
     return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "v2", name: "decidir", input: { decisao: "responder", motivo: "", resposta: "Faz todo sentido, Gino. E na prova lembre: a Meta da Sprint é o compromisso do Sprint Backlog." } }], usage: {} }), { status: 200 });
   }
-  if (String(url).includes("api.anthropic.com") && /CHAMADO EM VOZ/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
+  if (String(url).includes("api.anthropic.com") && /CHAMADO EM VOZ|ATALHO silencioso/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
     globalThis.pedidoMentorVoz = JSON.parse(op.body);
     globalThis.chamadasVoz = (globalThis.chamadasVoz || 0) + 1;
     if (globalThis.vozResposta) return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "v3", name: "decidir", input: { decisao: "responder", motivo: "", resposta: globalThis.vozResposta } }], usage: {} }), { status: 200 });
@@ -348,6 +348,24 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
     px = await req(`/api/mentor-agente/${cid}/proxima?depois=0&t=${encodeURIComponent(tk)}`);
     assert.equal(px.j.fala, null, "fala cancelada");
     globalThis.vozResposta = null;
+    // Atalho do Stream Deck: tecla chama o mentor sem ninguém ouvir
+    let at = await req(`/api/cursos/${cursoId}/atalhos`);
+    assert.equal(at.j.atalhos.length, 0, "sem endereços antes de criar");
+    at = await req(`/api/cursos/${cursoId}/atalhos`, { method: "POST", corpo: {} });
+    assert.equal(at.j.atalhos.length, 6, "cinco comandos e o parar");
+    const urlInsight = new URL(at.j.atalhos.find((a) => a.comando === "insight").url);
+    assert.equal((await req(urlInsight.pathname + "?k=errado")).status, 401, "token do atalho conferido");
+    const ped = await req(urlInsight.pathname + urlInsight.search);
+    assert.equal(ped.j.estado, "preparando", "atalho aceito");
+    await Promise.all(pendentes.splice(0));
+    assert.match(JSON.stringify(globalThis.pedidoMentorVoz.messages[0].content), /ATALHO silencioso/);
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=${idFala}&t=${encodeURIComponent(tk)}`);
+    assert.equal(px.j.fala?.origem, "atalho", "a página sabe que veio do atalho (aviso verde)");
+    assert.equal((await req(urlInsight.pathname + urlInsight.search)).j.estado, "ocupado", "não empilha falas");
+    const urlPare = new URL(at.j.atalhos.find((a) => a.comando === "pare").url);
+    assert.equal((await req(urlPare.pathname + urlPare.search)).j.estado, "parou");
+    px = await req(`/api/mentor-agente/${cid}/proxima?depois=${idFala}&t=${encodeURIComponent(tk)}`);
+    assert.equal(px.j.fala, null, "tecla de parar cancela a fala");
   }
   await req(`/api/sessoes/${sidAula}/sair`, { method: "POST" });
   await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: false } });

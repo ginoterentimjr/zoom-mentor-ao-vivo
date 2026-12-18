@@ -219,6 +219,21 @@ async function carregarAjustes(c){
   } catch (e) { caixa.innerHTML = `<div class="ajuda">${esc(e.message)}</div>`; }
 }
 
+// Atalhos do Stream Deck: cada tecla chama um endereço em segundo plano e o mentor prepara a fala.
+async function carregarAtalhos(c, gerar = false){
+  const caixa = document.getElementById("atalhos"); if (!caixa) return;
+  try {
+    const r = gerar ? await chamar(`/api/cursos/${c.id}/atalhos`, { method: "POST", body: JSON.stringify({ novo: gerar === "novo" }) }) : await chamar(`/api/cursos/${c.id}/atalhos`);
+    caixa.innerHTML = `<label class="rotulo">Atalhos do Stream Deck</label>
+      <div class="ajuda">Cada tecla chama o mentor sem ninguém ouvir. Sinal combinado: o cristal do cajado fica âmbar enquanto ele prepara a fala e verde, piscando, uns 2 segundos antes de ele falar. No Stream Deck, use a ação Website com a opção de acesso em segundo plano (GET request in background) e cole o endereço da tecla.</div>
+      ${r.atalhos.length ? `<ul class="lista-agenda">${r.atalhos.map((a) => `<li><span style="flex:1"><b>${esc(a.rotulo)}</b></span><button class="btn btn-pequeno" data-copiar="${esc(a.url)}">Copiar endereço</button></li>`).join("")}</ul>
+      <button class="btn btn-pequeno" id="atalhos-novos">Trocar os endereços</button>` : `<button class="btn btn-principal btn-pequeno" id="atalhos-gerar">Criar os endereços</button>`}`;
+    caixa.querySelectorAll("[data-copiar]").forEach((b) => b.onclick = async () => { try { await navigator.clipboard.writeText(b.dataset.copiar); toast("Endereço copiado."); } catch { prompt("Copie o endereço:", b.dataset.copiar); } });
+    const g = document.getElementById("atalhos-gerar"); if (g) g.onclick = () => carregarAtalhos(c, true);
+    const n = document.getElementById("atalhos-novos"); if (n) n.onclick = () => { if (confirm("Os endereços antigos deixam de funcionar. Trocar?")) carregarAtalhos(c, "novo"); };
+  } catch (e) { caixa.innerHTML = `<div class="ajuda">${esc(e.message)}</div>`; }
+}
+
 async function chamar(caminho, opcoes = {}) {
   const r = await fetch(caminho, { credentials: "same-origin", headers: { "content-type": "application/json" }, ...opcoes });
   if (r.status === 401 && !caminho.endsWith("/login")) { mostrarLogin(); throw new Error("Sessão encerrada."); }
@@ -455,6 +470,8 @@ function desenharCabecalhoCurso() {
   // Ajustes anotados pelo mentor (recados reservados) e o recado de abertura da próxima aula
   $("#cab-curso").insertAdjacentHTML("beforeend", `<div class="cartao" id="ajustes" style="margin:-4px 0 18px"><label class="rotulo">Ajustes para a próxima aula</label><div class="ajuda">Carregando…</div></div>`);
   carregarAjustes(c);
+  $("#cab-curso").insertAdjacentHTML("beforeend", `<div class="cartao" id="atalhos" style="margin:-4px 0 18px"><label class="rotulo">Atalhos do Stream Deck</label><div class="ajuda">Carregando…</div></div>`);
+  carregarAtalhos(c);
   $("#avatar-animado").onchange = async (ev) => {
     try {
       await chamar(`/api/cursos/${c.id}`, { method: "PATCH", body: JSON.stringify({ avatar_animado: ev.target.checked }) });
