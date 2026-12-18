@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.17.0";
+const VERSAO = "2.17.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1884,7 +1884,7 @@ async function api(request, env, ctx, url) {
         caderno += `\n\n${marca}\n# ${it.titulo || it.caminho}\n\n${it.nota ? it.nota + "\n\n" : ""}${texto}\n`;
         feitos.push({ caminho: it.caminho, caracteres: texto.length });
       }
-      if (caderno.length > 400000) return erro(`O caderno passaria de 400 mil caracteres (${caderno.length}).`);
+      if (caderno.length > 600000) return erro(`O caderno passaria de 600 mil caracteres (${caderno.length}).`);
       await env.DB.prepare("UPDATE cursos SET caderno = ?, caderno_atualizado_em = ? WHERE id = ?").bind(caderno, agora(), id).run();
       await registrarEvento(env, id, null, "caderno_atualizado", `${caderno.length} caracteres · anexos: ${feitos.map((f) => f.caminho.split("/").pop()).join(", ")}`);
       ctx.waitUntil(indexarCurso(env, id).catch(() => {}));
@@ -1894,7 +1894,7 @@ async function api(request, env, ctx, url) {
     if (acao === "/caderno" && metodo === "PUT") {
       const b = await request.json().catch(() => ({}));
       const caderno = String(b.caderno || "");
-      if (caderno.length > 400000) return erro("O caderno passou de 400 mil caracteres. Resuma antes de carregar.");
+      if (caderno.length > 600000) return erro("O caderno passou de 600 mil caracteres. Resuma antes de carregar.");
       await env.DB.prepare("UPDATE cursos SET caderno = ?, caderno_atualizado_em = ? WHERE id = ?")
         .bind(caderno, agora(), id)
         .run();
