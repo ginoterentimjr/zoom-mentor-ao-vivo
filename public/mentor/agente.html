@@ -57,13 +57,16 @@ let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
 // o mentor prepara a fala e verde, piscando, nos segundos antes de ele começar a falar.
 let sinal = null, preRoll = false, contagemInicio = 0;
 const pedidosGerar = new Set();
-// Contagem antes de falar (voz e atalho): âmbar enquanto prepara; fala pronta → 3 amarelo, 2 laranja, 1 vermelho ("pare de falar").
+// Contagem antes de falar (voz e atalho): âmbar enquanto prepara; fala pronta → 3 azul, 2 roxo, 1 branco piscando ("pare de falar").
 const ANTECEDENCIA = 3000;
 function corDoSinal(){
   if (sinal !== "contagem") return { cor: "255,176,48", resto: 1, piscar: .5 + .3 * (Math.sin(performance.now() / 1000 * 2.6) * .5 + .5) };
   const resto = Math.max(0, ANTECEDENCIA - (Date.now() - contagemInicio));
-  const cor = resto > 2000 ? "255,226,70" : resto > 1000 ? "255,128,30" : "235,45,45";
-  return { cor, resto: resto / ANTECEDENCIA, piscar: .8 + .2 * Math.abs(Math.sin(performance.now() / 1000 * 7)) };
+  // 3 azul, 2 roxo, 1 branco piscando forte: bem diferentes do âmbar da preparação.
+  const ultimo = resto <= 1000;
+  const cor = resto > 2000 ? "40,150,255" : !ultimo ? "190,80,255" : "255,255,255";
+  const piscar = ultimo ? (Math.floor(performance.now() / 120) % 2 ? 1 : .35) : .85 + .15 * Math.abs(Math.sin(performance.now() / 1000 * 5));
+  return { cor, resto: resto / ANTECEDENCIA, piscar, ultimo };
 }
 const audio = document.getElementById("voz");
 function prepararAnalise(){} // o áudio toca direto, como no Dante (sem AudioContext, que pode ficar mudo)
@@ -264,15 +267,15 @@ function quadro(agora){
   const ang = t * (falando ? 1.6 : sinal ? 1.4 : pensandoVoz ? 1.1 : .55);
   const forca = falando ? .5 + energia * 1.2 : sinal ? .9 : pensandoVoz ? .35 : .22;
   // Sinal no anel inteiro: âmbar enquanto prepara; na contagem, a cor muda a cada segundo e o anel se esvazia como um relógio.
-  const { cor: corSinal, resto, piscar: pis } = corDoSinal();
+  const { cor: corSinal, resto, piscar: pis, ultimo } = corDoSinal();
   if (sinal){
     x.globalCompositeOperation = "source-over";
     if (sinal === "contagem"){
       x.strokeStyle = `rgba(${corSinal},.22)`; x.lineWidth = 14;
       x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, 0, 6.283); x.stroke();
     }
-    x.shadowColor = `rgba(${corSinal},${pis})`; x.shadowBlur = 40;
-    x.strokeStyle = `rgba(${corSinal},${pis})`; x.lineWidth = 16; x.lineCap = "round";
+    x.shadowColor = `rgba(${corSinal},${pis})`; x.shadowBlur = ultimo ? 70 : 40;
+    x.strokeStyle = `rgba(${corSinal},${pis})`; x.lineWidth = ultimo ? 26 : 16; x.lineCap = "round";
     x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, -Math.PI / 2, -Math.PI / 2 + 6.283 * (sinal === "contagem" ? Math.max(.02, resto) : 1)); x.stroke();
     x.shadowBlur = 0;
     x.globalCompositeOperation = "lighter";
