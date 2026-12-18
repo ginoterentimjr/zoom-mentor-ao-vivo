@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.10.6";
+const VERSAO = "2.11.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -858,7 +858,7 @@ function chamouMentor(texto, comMaoLevantada = false) {
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   if (/\b(e ai|e|ei|oi|ola|hei|ai)[\s,!.]+ment(or|ora)\b/.test(t)) return true;
   // Com a mão levantada, também quando o professor dá a palavra.
-  if (comMaoLevantada && /\bment(or|ora)\b/.test(t) && /(levantou a mao|pode falar|pode perguntar|sua vez|a palavra e sua|fala ai)/.test(t)) return true;
+  if (comMaoLevantada && /\bment(or|ora)\b/.test(t) && /(levantou a mao|pode falar|pode perguntar|sua vez|a palavra e sua|fala ai|tem a dizer|tem algo a dizer|quer falar|quer dizer|pode dizer|diga la|manda ver)/.test(t)) return true;
   return false;
 }
 
@@ -907,6 +907,8 @@ const ATALHOS = {
   exemplo: { rotulo: "Exemplo real", pedido: "Dê UM exemplo concreto do mundo do trabalho (produto, time, empresa genérica, sem citar nomes de empresas reais) que ilustre exatamente o que acabou de ser explicado." },
   pegadinha: { rotulo: "Pegadinha", pedido: "Traga UMA pegadinha sobre o assunto que está sendo discutido agora: o erro mais comum de quem aplica esse conceito, ou, se o caderno mostra que o curso prepara para uma prova ou certificação, como a questão costuma vir, qual resposta parece certa e por que a certa é outra, com a fonte oficial." },
   amarrar: { rotulo: "Amarrar o tema", pedido: "Amarre o que foi visto nos últimos minutos em no máximo três ideias curtas, com palavras suas, e termine com a ideia que a turma não pode esquecer." },
+  // "Estou com sorte": a mão sobe na hora, como se fosse iniciativa dele; a fala fica pronta para quando o professor der a palavra.
+  mao: { rotulo: "Levantar a mão", mao: true, pedido: "Você LEVANTOU A MÃO por iniciativa própria e o professor vai lhe dar a palavra. Prepare UMA contribuição valiosa sobre o que está sendo discutido agora: uma ideia nova, um alerta importante, uma pegadinha ou uma conexão com outro conceito, o que for mais útil para a turma neste momento." },
 };
 
 // Mantém o Worker vivo enquanto a fala é preparada: segura a requisição por até "ms" e, depois disso,
@@ -945,9 +947,10 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
   const recente = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status = 'pensando'").bind(sessaoId).first();
   if (recente?.n) return; // já está pensando numa resposta
   const fala = falaId ? await env.DB.prepare("SELECT * FROM aula_falas WHERE id = ?").bind(falaId).first() : null;
-  const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, origem, criada_em) VALUES (?, ?, ?, 'pensando', ?, ?)")
-    .bind(sessaoId, curso.id, atalho ? `atalho: ${atalho.rotulo}` : fala?.texto || "", atalho ? "atalho" : null, agora()).run();
+  const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, origem, criada_em) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(sessaoId, curso.id, atalho?.mao ? "uma contribuição sobre o que está sendo discutido" : atalho ? `atalho: ${atalho.rotulo}` : fala?.texto || "", atalho?.mao ? "mao" : "pensando", atalho ? "atalho" : null, agora()).run();
   const intId = ins.meta.last_row_id;
+  if (atalho?.mao && sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", `✋ ${curso.nome_robo} levantou a mão: tem uma contribuição.`).catch(() => {});
   try {
     // Espera a pessoa terminar: o professor chama ("Ei, mentor") e faz a pergunta em seguida, às vezes com pausa.
     // Junta as falas seguintes da mesma pessoa até 1,8 s de silêncio (no máximo 9 s).
@@ -973,10 +976,10 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
 
     // Recado combinado (mão fixa) e o professor só deu a palavra: fala o recado como está, sem esperar o modelo.
     const soDeuAPalavra = pergunta.replace(/[^\p{L}\s]/gu, " ").split(/\s+/).filter(Boolean).length <= 12;
-    if (mao?.fixa && soDeuAPalavra) {
+    if (mao?.voz && (mao.fixa || mao.origem === "atalho") && soDeuAPalavra) {
       await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ? WHERE id = ? AND status = 'pensando'").bind(mao.voz, pergunta, intId).run();
       await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
-      await recadoEntregue(env, curso.id);
+      if (mao.fixa) await recadoEntregue(env, curso.id);
       await registrarEvento(env, curso.id, sessaoId, "mentor_falou", `${pergunta.slice(0, 200)} → ${mao.voz}`);
       return;
     }
@@ -994,7 +997,8 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
       ? `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
         `O professor acionou você por um ATALHO silencioso: a turma não ouviu ele chamar você, então você entra na conversa por iniciativa própria. ` +
         `O que ele pediu: ${atalho.pedido}\n\n` +
-        `Abra com uma entrada curta e natural, de quem pede licença para contribuir (por exemplo chamando o professor pelo primeiro nome, "..., aproveitando esse ponto", ou "Turma, um detalhe que vale ouro aqui"; varie, não use sempre a mesma). ` +
+        (atalho.mao ? `Abra agradecendo a palavra ao professor pelo primeiro nome, de forma breve e natural. `
+          : `Abra com uma entrada curta e natural, de quem pede licença para contribuir (por exemplo chamando o professor pelo primeiro nome, "..., aproveitando esse ponto", ou "Turma, um detalhe que vale ouro aqui"; varie, não use sempre a mesma). `) +
         `Baseie-se no que está sendo discutido AGORA, no fim da transcrição.\n\n` +
         `O que você já falou em voz nesta aula (não repita):\n${(jaFalou || []).map((j) => `- ${j.voz}`).join("\n") || "(nada)"}\n\n` +
         `Fale EM VOZ, ao vivo, para a turma inteira, de 25 a 45 segundos (de 55 a 100 palavras). ${comum} ` +
@@ -1053,6 +1057,11 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     if (!podePerguntar && opcoes.comando !== "pergunta" && /\?\s*$/.test(voz)) voz = voz.replace(/\s*[^.!?]*\?\s*$/, "").trim() || voz;
     if (!voz) {
       await env.DB.prepare("UPDATE mentor_falas SET status = 'sem_voz', pergunta = ? WHERE id = ?").bind(pergunta, intId).run();
+      return;
+    }
+    if (atalho?.mao) {
+      await env.DB.prepare("UPDATE mentor_falas SET voz = ? WHERE id = ? AND status = 'mao'").bind(voz, intId).run();
+      await registrarEvento(env, curso.id, sessaoId, "mentor_levantou_mao", `[atalho, ${((Date.now() - inicioEspera) / 1000).toFixed(1)} s] ${voz}`);
       return;
     }
     const abriuPergunta = podePerguntar && /\?\s*$/.test(voz) ? 1 : 0;
@@ -1124,6 +1133,10 @@ async function apiAtalho(request, env, ctx, url) {
     return json({ ok: true, estado: "parou" });
   }
   if (!ATALHOS[comando]) return erro("comando desconhecido", 404);
+  if (ATALHOS[comando].mao) {
+    const jaMao = await env.DB.prepare("SELECT id FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' LIMIT 1").bind(sessao.id).first();
+    if (jaMao) return json({ ok: false, estado: "mao_levantada", mensagem: "O mentor já está com a mão levantada." });
+  }
   const ocupado = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND (status = 'pensando' AND criada_em > ? OR status = 'pronta' AND criada_em > ?)")
     .bind(sessao.id, new Date(Date.now() - 45000).toISOString(), new Date(Date.now() - 3 * 60000).toISOString()).first();
   if (ocupado?.n) return json({ ok: false, estado: "ocupado", mensagem: "O mentor já está preparando ou dando uma fala." });
@@ -1433,7 +1446,8 @@ async function api(request, env, ctx, url) {
       }
       if (!token) return json({ ok: true, atalhos: [] });
       const base = `${url.origin}/atalho/${id}`;
-      const atalhos = [...Object.entries(ATALHOS).map(([k, v]) => ({ comando: k, rotulo: v.rotulo })), { comando: "pare", rotulo: "Parar" }]
+      const atalhos = [...Object.entries(ATALHOS).filter(([, v]) => !v.mao).map(([k, v]) => ({ comando: k, rotulo: v.rotulo })), { comando: "pare", rotulo: "Parar" },
+        ...Object.entries(ATALHOS).filter(([, v]) => v.mao).map(([k, v]) => ({ comando: k, rotulo: v.rotulo }))]
         .map((a) => ({ ...a, url: `${base}/${a.comando}?k=${token}` }));
       return json({ ok: true, atalhos });
     }
