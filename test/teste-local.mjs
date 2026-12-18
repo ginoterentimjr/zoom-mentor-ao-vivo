@@ -19,6 +19,7 @@ const D1 = { prepare: (s) => new Stmt(s), batch: async (ss) => Promise.all(ss.ma
 // ---- Ambiente ----
 const segredoBytes = crypto.randomBytes(24);
 const env = {
+  DANTE_SILENCIO_MS: "0",
   DB: D1,
   PAINEL_SENHA: "senha-de-teste",
   RECALL_API_KEY: "rk",

@@ -939,6 +939,8 @@ async function vozMp3(env, texto, vozId) {
   });
 }
 
+const SILENCIO_ANTES_DE_FALAR_MS = 3500;
+
 async function apiAgente(request, env, ctx, url) {
   // /api/dante-agente/{id}/{acao}?t=token
   const partes = url.pathname.split("/").filter(Boolean); // api, dante-agente, id, acao, extra
@@ -956,7 +958,16 @@ async function apiAgente(request, env, ctx, url) {
       .first();
     const pensando = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status = 'pensando'").bind(id).first();
     if (reuniao.mao_em && !maoAtiva(reuniao)) await baixarMao(env, id, "mao_expirada");
-    return json({ ok: true, intervencao: it || null, pensando: !!pensando?.n, mao: maoAtiva(reuniao) ? { tema: reuniao.mao_tema, tipo: reuniao.mao_tipo || "contribuicao" } : null, parar_ate: reuniao.parar_ate || 0 });
+    // Nunca interrompe: só fala depois de alguns segundos sem ninguém falar.
+    let aguardando = false;
+    if (it) {
+      const ultima = await env.DB.prepare(
+        "SELECT recebida_em FROM dante_falas WHERE reuniao_id = ? AND origem = 'voz' AND (autor IS NULL OR autor NOT LIKE 'Dante%') ORDER BY id DESC LIMIT 1"
+      ).bind(id).first();
+      const desde = ultima ? Date.now() - Date.parse(ultima.recebida_em) : Infinity;
+      if (desde < Number(env.DANTE_SILENCIO_MS ?? SILENCIO_ANTES_DE_FALAR_MS)) aguardando = true;
+    }
+    return json({ ok: true, intervencao: aguardando ? null : it || null, aguardando_silencio: aguardando, pensando: !!pensando?.n, mao: maoAtiva(reuniao) ? { tema: reuniao.mao_tema, tipo: reuniao.mao_tipo || "contribuicao" } : null, parar_ate: reuniao.parar_ate || 0 });
   }
   if (acao === "audio") {
     const intId = Number(partes[4]);
