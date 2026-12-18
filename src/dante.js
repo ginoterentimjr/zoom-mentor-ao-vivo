@@ -733,7 +733,8 @@ export async function avaliarContribuicao(env, reuniaoId, { encerramento = false
   let modo = ["chat", "mao", "pergunta"].includes(c.modo) ? c.modo : "nada";
   if (modo === "pergunta") {
     const feitasPerg = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND pergunta LIKE 'Pergunta do Dante:%'").bind(reuniaoId).first();
-    if ((feitasPerg?.n || 0) >= 2) modo = "nada";
+    const limitePerg = /\[PERGUNTAS LIVRES\]/.test(reuniao.dossie || "") ? 15 : 2; // reunião de passagem de tarefas: perguntas liberadas
+    if ((feitasPerg?.n || 0) >= limitePerg) modo = "nada";
   }
   const chat = limparTexto(c.chat || "");
   const voz = limparTexto(c.voz || "");
