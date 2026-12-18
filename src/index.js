@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.10.5";
+const VERSAO = "2.10.6";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1060,7 +1060,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     if (!pronta.meta?.changes) return; // o professor pediu para parar
     if (mao) await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
     if (mao?.fixa) await recadoEntregue(env, curso.id);
-    await registrarEvento(env, curso.id, sessaoId, atalho ? "mentor_atalho" : replica ? "mentor_replica" : "mentor_falou", `${pergunta.slice(0, 200)} → ${voz}`);
+    await registrarEvento(env, curso.id, sessaoId, atalho ? "mentor_atalho" : replica ? "mentor_replica" : "mentor_falou", `[${((Date.now() - inicioEspera) / 1000).toFixed(1)} s] ${pergunta.slice(0, 200)} → ${voz}`);
     if (privadoTxt) await avisarProfessorReservado(env, sessaoId, limparTexto(privadoTxt));
   } catch (err) {
     await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = ? WHERE id = ?").bind(String(err.message || err).slice(0, 300), intId).run();
