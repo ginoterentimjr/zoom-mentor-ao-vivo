@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.14";
+const VERSAO = "2.7.15";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -797,15 +797,12 @@ async function avisarProfessorReservado(env, sessaoId, texto) {
   return true;
 }
 
-function chamouMentor(texto) {
-  // Só conta como chamado quando o professor fala COM o mentor (vocativo), e não SOBRE ele.
+function chamouMentor(texto, comMaoLevantada = false) {
+  // Só fala quando chamado com saudação: "E, mentor", "Oi, mentor", "Ei, mentor", "E aí, mentor" (Gino, 17/12/2026).
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  if (!/\bment(or|ora)\b/.test(t)) return false;
-  if (/\b(o|do|no|ao|pelo|pro|para o|um|esse|este|nosso|meu|seu|teu|a|da|na|uma)\s+ment(or|ora)\b/.test(t) &&
-      !/\b(e ai|ei|oi|ola|fala|diz|diga|pode falar|pode perguntar|e voce|bora|me diz|conta|olha|escuta)[\s,!.]*ment(or|ora)\b/.test(t)) return false;
-  if (/\b(e ai|ei|oi|ola|fala|diz|diga|pode falar|pode perguntar|e voce|bora|me diz|conta|olha|escuta|valeu|obrigad[oa])[\s,!.]*ment(or|ora)\b/.test(t)) return true;
-  if (/^\s*ment(or|ora)\b/.test(t)) return true;
-  if (/\bment(or|ora)\s*[,?!]/.test(t)) return true;
+  if (/\b(e ai|e|ei|oi|ola|hei|ai)[\s,!.]+ment(or|ora)\b/.test(t)) return true;
+  // Com a mão levantada, também quando o professor dá a palavra.
+  if (comMaoLevantada && /\bment(or|ora)\b/.test(t) && /(levantou a mao|pode falar|pode perguntar|sua vez|a palavra e sua|fala ai)/.test(t)) return true;
   return false;
 }
 
@@ -1035,7 +1032,8 @@ async function webhookRecall(request, env, ctx) {
     const ins = await env.DB.prepare("INSERT OR IGNORE INTO aula_falas (sessao_id, autor, anfitriao, texto, recebida_em, chave) VALUES (?, ?, ?, ?, ?, ?)")
       .bind(sessao.id, d.participant?.name || null, d.participant?.is_host ? 1 : 0, texto, agora(), chave)
       .run();
-    if (ins.meta?.changes && chamouMentor(texto)) ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id).catch(() => {}));
+    const comMao = !!(await env.DB.prepare("SELECT id FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' LIMIT 1").bind(sessao.id).first());
+    if (ins.meta?.changes && chamouMentor(texto, comMao)) ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id).catch(() => {}));
     else if (ins.meta?.changes && curso.acompanhar_aula) ctx.waitUntil(acompanharAula(env, sessao.id).catch(() => {}));
     return json({ ok: true });
   }
