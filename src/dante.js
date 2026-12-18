@@ -675,7 +675,12 @@ export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
     `Transcrição recente da reunião:\n${conversa || "(nada ainda)"}\n\n` +
     `O que você já disse nesta reunião:\n${jaDisse || "(nada ainda)"}\n` +
     `Não repita o que já disse nem confirme de novo o que já anotou: fale só o que é novo nesta resposta, em uma ou duas frases. Quando for apenas registrar algo, basta "Anotado." seguido do item novo, sem listar o que veio antes.\n\n` +
-    `CHAMADO para você, de ${gatilho.autor || "um participante"}${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}${mao}${soChat}\n\n` +
+    (gatilho.continuacao
+      ? `FALA LOGO DEPOIS DA SUA, de ${gatilho.autor || "um participante"} (em voz), sem dizer o seu nome: ${gatilho.texto}\n` +
+        `Decida se é uma resposta ou continuação da conversa com você (por exemplo, a pessoa responde à sua pergunta, completa uma informação ou pergunta algo a você). ` +
+        `Se for, responda em voz, curto: registre o que é novo e, se ainda faltar algo para você entender o assunto, faça a próxima pergunta, uma só. ` +
+        `Se as pessoas estão falando entre si, mudaram de assunto ou o assunto com você terminou, deixe "voz" e "chat" vazios.${mao}\n\n`
+      : `CHAMADO para você, de ${gatilho.autor || "um participante"}${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}${mao}${soChat}\n\n`) +
     `Responda pela ferramenta "responder".`;
   const r = await rodarDante(env, sistema, texto, "responder", reuniao);
   if (!r.entrada) {
@@ -790,8 +795,23 @@ async function baixarMao(env, reuniaoId, status) {
 }
 
 // Chamaram o Dante: espera a pessoa terminar a frase, pensa e publica a resposta.
-async function atenderChamado(env, reuniaoId, falaId) {
+// Depois que o Dante fala, a conversa com ele fica aberta: quem responde não precisa dizer "Dante" de novo.
+// Fecha quando ele decide não responder (o assunto acabou ou as pessoas falam entre si) ou após 75 s sem ele falar.
+const CONVERSA_ABERTA_MS = 75000;
+async function conversaAberta(env, reuniaoId) {
+  const u = await env.DB.prepare("SELECT status, falada_em, criada_em FROM dante_intervencoes WHERE reuniao_id = ? ORDER BY id DESC LIMIT 1").bind(reuniaoId).first();
+  if (!u || u.status !== "falada") return false;
+  return Date.now() - Date.parse(u.falada_em || u.criada_em) < CONVERSA_ABERTA_MS;
+}
+
+async function atenderChamado(env, reuniaoId, falaId, opcoes = {}) {
   await new Promise((r) => setTimeout(r, ESPERA_CONTINUACAO_MS));
+  if (opcoes.continuacao) {
+    // Só uma resposta por vez: se outra fala já disparou a continuação, esta entra no contexto dela.
+    const ocupado = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status IN ('pensando', 'pronta')").bind(reuniaoId).first();
+    if (ocupado?.n) return;
+    if (!(await conversaAberta(env, reuniaoId))) return;
+  }
   const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(reuniaoId).first();
   if (!reuniao) return;
   const fala = await env.DB.prepare("SELECT * FROM dante_falas WHERE id = ?").bind(falaId).first();
@@ -822,7 +842,7 @@ async function atenderChamado(env, reuniaoId, falaId) {
   try {
     // "Não precisa responder por voz", "responde no chat", "só anota": resposta curta, só no chat.
     const soChat = fala.origem !== "chat" && pedeSoChat(pergunta);
-    const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta, soChat }, recentes || []);
+    const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta, soChat, continuacao: !!opcoes.continuacao }, recentes || []);
     // Responde pelo mesmo canal em que foi chamado: chat com chat, voz com voz.
     if (fala.origem === "chat" || soChat) {
       if (!r.chat && r.voz) r.chat = r.voz;
@@ -950,6 +970,9 @@ export async function webhookDante(request, env, ctx, url) {
   }
   if (nova && falaId && (chamouDante(texto, cfg.nome_robo) || privadaAoDante)) {
     ctx.waitUntil(atenderChamado(env, reuniao.id, falaId));
+  } else if (nova && falaId && origem === "voz" && (await conversaAberta(env, reuniao.id))) {
+    // O Dante acabou de falar: a próxima fala pode ser a resposta a ele, mesmo sem dizer "Dante".
+    ctx.waitUntil(atenderChamado(env, reuniao.id, falaId, { continuacao: true }));
   } else if (nova && falaId && cfg.proativo !== "nao" && (origem === "voz" || /https?:\/\//.test(texto))) {
     const encerramento = RE_ENCERRAMENTO.test(texto.normalize("NFD").replace(/[\u0300-\u036f]/g, "")) || RE_ENCERRAMENTO.test(texto);
     ctx.waitUntil(avaliarContribuicao(env, reuniao.id, { encerramento }).catch(() => {}));
