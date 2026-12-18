@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.9.1";
+const VERSAO = "2.9.2";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1768,8 +1768,8 @@ async function gerarRelatorioAula(env, sessaoId, origem = "https://zoom-mentor-a
   const dia = (data.match(/\d{2}\/\d{2}\/\d{4}/) || [data])[0];
   const dados = await chamarClaudeDante(env, {
     model: curso.modelo || MODELO_PADRAO,
-    max_tokens: 4000,
-    system: `Você é o ${curso.nome_robo}, assistente do curso "${curso.nome}" do professor Gino Terentim. Escreva o relatório da aula para o professor, em português do Brasil, registro executivo, sem travessão. Seja factual: só o que está no chat e na transcrição. Chame as pessoas pelo nome como aparece no chat.`,
+    max_tokens: 12000,
+    system: `Você é o ${curso.nome_robo}, assistente do curso "${curso.nome}" do professor Gino Terentim. Responda direto pela ferramenta "relatorio", sem texto antes, preenchendo TODAS as listas (cada item em uma ou duas frases; no máximo 12 itens por lista). Escreva o relatório da aula para o professor, em português do Brasil, registro executivo, sem travessão. Seja factual: só o que está no chat e na transcrição. Chame as pessoas pelo nome como aparece no chat.`,
     messages: [{ role: "user", content:
       `Chat da aula:\n${(msgs || []).map(linhaMsg).join("\n").slice(-120000)}\n\nO que o mentor falou em voz:\n${(vozes || []).map((v) => `- ${v.voz}`).join("\n") || "(nada)"}\n\nTrechos da transcrição da aula (pode ter erros):\n${falaAula || "(sem transcrição)"}\n\n` +
       `Responda pela ferramenta "relatorio".` }],
