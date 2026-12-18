@@ -473,6 +473,23 @@ Documentos pedidos na reunião ("Dante, manda a proposta", "anexa o cronograma")
 Registre sempre a resposta a um chamado pela ferramenta "responder". Use "buscar_dropbox" antes, se precisar de um documento.`;
 }
 
+// Evita aprendizados repetidos (o mesmo fato com outras palavras).
+function palavrasChave(t) {
+  return new Set(String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter((w) => w.length >= 4));
+}
+function parecidos(a, b) {
+  const A = palavrasChave(a), B = palavrasChave(b);
+  if (!A.size || !B.size) return false;
+  let comum = 0; for (const w of A) if (B.has(w)) comum++;
+  const jaccard = comum / (A.size + B.size - comum);
+  const contido = comum / Math.min(A.size, B.size);
+  return jaccard >= 0.55 || contido >= 0.8;
+}
+async function aprendizadoRepetido(env, texto, extras = []) {
+  const { results } = await env.DB.prepare("SELECT texto FROM dante_aprendizados WHERE status != 'recusado'").all();
+  return [...(results || []).map((r) => r.texto), ...extras].some((t) => parecidos(t, texto));
+}
+
 async function aprendizadosAprovados(env) {
   const { results } = await env.DB.prepare("SELECT texto, decidido_em FROM dante_aprendizados WHERE status = 'aprovado' ORDER BY id").all();
   return (results || []).map((a) => `- ${a.texto}`).join("\n");
@@ -784,7 +801,7 @@ async function atenderChamado(env, reuniaoId, falaId) {
         // Sem o identificador do Gino na reunião, o recado fica no painel.
       }
     }
-    if (r.aprendizado) {
+    if (r.aprendizado && !(await aprendizadoRepetido(env, r.aprendizado))) {
       await env.DB.prepare("INSERT INTO dante_aprendizados (reuniao_id, texto, origem, status, criado_em) VALUES (?, ?, ?, 'proposto', ?)")
         .bind(reuniaoId, r.aprendizado, `Reunião "${reuniao.titulo}": ${pergunta.slice(0, 200)}`, agora())
         .run();
@@ -921,6 +938,8 @@ export async function gerarAta(env, reuniaoId) {
   const transcricao = falas.map(linhaFala).join("\n").slice(-350000);
   const cfg = await lerConfig(env);
   const { results: interv } = await env.DB.prepare("SELECT pergunta, voz, chat, status FROM dante_intervencoes WHERE reuniao_id = ? AND status != 'avaliou' ORDER BY id").bind(reuniaoId).all();
+  const { results: jaTemR } = await env.DB.prepare("SELECT texto FROM dante_aprendizados WHERE status != 'recusado' AND (reuniao_id IS NULL OR reuniao_id != ? OR status = 'aprovado') ORDER BY id DESC LIMIT 200").bind(reuniaoId).all();
+  const jaTem = (jaTemR || []).map((r) => r.texto);
   const dados = await chamarClaude(env, {
     model: MODELO_ATA,
     max_tokens: 8000,
@@ -941,6 +960,7 @@ export async function gerarAta(env, reuniaoId) {
           `Reunião: ${reuniao.titulo}\nData: ${horaBrasilia(reuniao.inicio || reuniao.criada_em, true)}\n\n` +
           `Dossiê: ${reuniao.dossie || "(sem dossiê)"}\n\n` +
           `O que você disse ou sinalizou na reunião:\n${(interv || []).map((i) => `- ${[i.pergunta, i.voz, i.chat].filter(Boolean).join(" | ")}`).join("\n") || "(nada)"}\n\n` +
+          `Aprendizados que você já tem (aprovados ou aguardando o Gino). NÃO repita nenhum deles, nem com outras palavras; só registre fatos novos:\n${jaTem.map((t) => `- ${t}`).join("\n") || "(nenhum)"}\n\n` +
           `Transcrição:\n${transcricao}\n\nResponda pela ferramenta "ata".`,
       },
     ],
@@ -982,7 +1002,11 @@ export async function gerarAta(env, reuniaoId) {
   // Uma ata refeita não duplica aprendizados e sugestões ainda pendentes da mesma reunião.
   await env.DB.prepare("DELETE FROM dante_aprendizados WHERE reuniao_id = ? AND status = 'proposto'").bind(reuniaoId).run();
   await env.DB.prepare("DELETE FROM dante_sugestoes WHERE reuniao_id = ? AND status = 'proposta'").bind(reuniaoId).run();
-  for (const a of (saida.aprendizados || []).slice(0, 12)) {
+  const novos = [];
+  for (const a0 of (saida.aprendizados || []).slice(0, 12)) {
+    const a = limparTexto(a0);
+    if (!a || (await aprendizadoRepetido(env, a, novos))) continue;
+    novos.push(a);
     await env.DB.prepare("INSERT INTO dante_aprendizados (reuniao_id, texto, origem, status, criado_em) VALUES (?, ?, ?, 'proposto', ?)")
       .bind(reuniaoId, limparTexto(a), `Ata de "${reuniao.titulo}"`, agora())
       .run();
