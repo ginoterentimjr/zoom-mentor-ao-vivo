@@ -56,6 +56,7 @@ let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
 // Sinal combinado com o professor (atalho do Stream Deck): o cristal do cajado fica âmbar enquanto
 // o mentor prepara a fala e verde, piscando, nos segundos antes de ele começar a falar.
 let sinal = null, preRoll = false, contagemInicio = 0;
+const pedidosGerar = new Set();
 // Contagem antes de falar (voz e atalho): âmbar enquanto prepara; fala pronta → 3 amarelo, 2 laranja, 1 vermelho ("pare de falar").
 const ANTECEDENCIA = 3000;
 function corDoSinal(){
@@ -77,6 +78,11 @@ async function buscarFala(){
         if (falando){ audio.pause(); audio.onended && audio.onended(); }
       }
       return;
+    }
+    // Pedido de tecla do Stream Deck esperando preparo: a tela conduz a preparação (ela fica sempre conectada).
+    if (r.gerar && !pedidosGerar.has(r.gerar)){
+      pedidosGerar.add(r.gerar);
+      fetch(`/api/mentor-agente/${CURSO}/gerar/${r.gerar}?t=${encodeURIComponent(TOKEN)}`, { method: "POST" }).catch(() => {});
     }
     pensandoVoz = !!r.pensando && !r.atalho; // pedido por atalho: sem "Pensando na resposta" na tela
     sinal = r.pensando ? "preparando" : null; // âmbar sempre que ele recebeu um chamado (voz ou atalho)

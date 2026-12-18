@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.12.2";
+const VERSAO = "2.13.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -125,6 +125,8 @@ const MIGRACOES = [
   "ALTER TABLE sessoes ADD COLUMN relatorio_em TEXT",
   "ALTER TABLE cursos ADD COLUMN token_atalho TEXT",
   "ALTER TABLE mentor_falas ADD COLUMN origem TEXT",
+  "ALTER TABLE mentor_falas ADD COLUMN comando TEXT",
+  "ALTER TABLE mentor_falas ADD COLUMN gerando_em TEXT",
   `CREATE TABLE IF NOT EXISTS atalho_aparelhos (ip TEXT PRIMARY KEY, criado_em TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS atalho_pareamento (id INTEGER PRIMARY KEY CHECK (id = 1), ate TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mentor_ajustes (
@@ -946,12 +948,23 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
   if (!curso) return;
   // Uma resposta interrompida (o Worker pode ser encerrado no meio) não pode travar as próximas.
   await env.DB.prepare("UPDATE mentor_falas SET status = 'erro', erro = 'tempo esgotado' WHERE status = 'pensando' AND criada_em < ?").bind(new Date(Date.now() - 45000).toISOString()).run();
-  const recente = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status = 'pensando'").bind(sessaoId).first();
-  if (recente?.n) return; // já está pensando numa resposta
+  let intId;
+  if (opcoes.linha) {
+    // Pedido do atalho já registrado: quem chegar primeiro (o próprio toque ou a tela do mentor) prepara a fala.
+    const pega = await env.DB.prepare("UPDATE mentor_falas SET gerando_em = ? WHERE id = ? AND status = 'pensando' AND (gerando_em IS NULL OR gerando_em < ?)")
+      .bind(agora(), opcoes.linha, new Date(Date.now() - 8000).toISOString()).run();
+    if (!pega.meta?.changes) return;
+    intId = opcoes.linha;
+  } else {
+    const recente = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status = 'pensando'").bind(sessaoId).first();
+    if (recente?.n) return; // já está pensando numa resposta
+  }
   const fala = falaId ? await env.DB.prepare("SELECT * FROM aula_falas WHERE id = ?").bind(falaId).first() : null;
-  const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, origem, criada_em) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(sessaoId, curso.id, atalho?.mao ? "uma contribuição sobre o que está sendo discutido" : atalho ? `atalho: ${atalho.rotulo}` : fala?.texto || "", atalho?.mao ? "mao" : "pensando", atalho ? "atalho" : null, agora()).run();
-  const intId = ins.meta.last_row_id;
+  if (!intId) {
+    const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, origem, comando, gerando_em, criada_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(sessaoId, curso.id, atalho?.mao ? "uma contribuição sobre o que está sendo discutido" : atalho ? `atalho: ${atalho.rotulo}` : fala?.texto || "", atalho?.mao ? "mao" : "pensando", atalho ? "atalho" : null, opcoes.comando || null, agora(), agora()).run();
+    intId = ins.meta.last_row_id;
+  }
   if (atalho?.mao && sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", `✋ ${curso.nome_robo} levantou a mão: tem uma contribuição.`).catch(() => {});
   try {
     // Espera a pessoa terminar: o professor chama ("Ei, mentor") e faz a pergunta em seguida, às vezes com pausa.
@@ -1103,7 +1116,9 @@ async function apiMentorAgente(request, env, url) {
     await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_expirada' WHERE curso_id = ? AND status = 'mao' AND fixa = 1 AND criada_em <= ?").bind(cursoId, new Date(Date.now() - 60 * 60000).toISOString()).run();
     const mao = await env.DB.prepare("SELECT pergunta FROM mentor_falas WHERE curso_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
     const viva = await env.DB.prepare("SELECT parar_ate FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
-    return json({ ok: true, fala: it || null, pensando: !!pensando?.n, atalho: pensando?.a ? "preparando" : null, mao: mao ? { tema: mao.pergunta } : null, parar_ate: viva?.parar_ate || 0 });
+    const pedido = await env.DB.prepare("SELECT id FROM mentor_falas WHERE curso_id = ? AND status = 'pensando' AND comando IS NOT NULL AND (gerando_em IS NULL OR gerando_em < ?) ORDER BY id LIMIT 1")
+      .bind(cursoId, new Date(Date.now() - 8000).toISOString()).first();
+    return json({ ok: true, fala: it || null, gerar: pedido?.id || null, pensando: !!pensando?.n, atalho: pensando?.a ? "preparando" : null, mao: mao ? { tema: mao.pergunta } : null, parar_ate: viva?.parar_ate || 0 });
   }
   if (acao === "audio") {
     const it = await env.DB.prepare("SELECT voz FROM mentor_falas WHERE id = ? AND curso_id = ?").bind(Number(partes[4]), cursoId).first();
@@ -1112,6 +1127,14 @@ async function apiMentorAgente(request, env, url) {
     const r = await vozMp3(env, it.voz, cfg.voz_id);
     if (!r.ok) return erro(`voz ${r.status}`, 502);
     return new Response(r.body, { headers: { "content-type": "audio/mpeg", "cache-control": "no-store" } });
+  }
+  if (acao === "gerar" && request.method === "POST") {
+    // A tela do mentor fica esperando: a preparação não depende de quem apertou a tecla continuar conectado.
+    const linha = await env.DB.prepare("SELECT * FROM mentor_falas WHERE id = ? AND curso_id = ?").bind(Number(partes[4]), cursoId).first();
+    if (!linha?.comando) return erro("pedido não encontrado", 404);
+    await atenderMentorPorVoz(env, linha.sessao_id, null, { comando: linha.comando, linha: linha.id });
+    const fim = await env.DB.prepare("SELECT status FROM mentor_falas WHERE id = ?").bind(linha.id).first();
+    return json({ ok: true, status: fim?.status });
   }
   if (acao === "falou" && request.method === "POST") {
     await env.DB.prepare("UPDATE mentor_falas SET status = 'falada', falada_em = ? WHERE id = ? AND curso_id = ?").bind(agora(), Number(partes[4]), cursoId).run();
@@ -1157,8 +1180,15 @@ async function apiAtalho(request, env, ctx, url) {
     return json({ ok: false, estado: "ocupado", mensagem: "O mentor já está preparando ou dando uma fala." });
   }
   await registrarEvento(env, sessao.curso_id, sessao.id, "atalho", ATALHOS[comando].rotulo);
-  // O toque segura a requisição enquanto a fala é preparada: o waitUntil sozinho só garante 30 s depois da resposta.
-  await manterVivo(ctx, atenderMentorPorVoz(env, sessao.id, null, { comando }), 25000);
+  if (ATALHOS[comando].mao) {
+    await manterVivo(ctx, atenderMentorPorVoz(env, sessao.id, null, { comando }), 25000);
+    return json({ ok: true, estado: "preparando", comando: ATALHOS[comando].rotulo });
+  }
+  // O Stream Deck dispara o pedido e desliga: o pedido fica registrado e a tela do mentor (sempre conectada)
+  // conduz a preparação até o fim. O próprio toque também tenta, e quem chegar primeiro prepara.
+  const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, origem, comando, criada_em) VALUES (?, ?, ?, 'pensando', 'atalho', ?, ?)")
+    .bind(sessao.id, sessao.curso_id, `atalho: ${ATALHOS[comando].rotulo}`, comando, agora()).run();
+  ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, null, { comando, linha: ins.meta.last_row_id }).catch(() => {}));
   return json({ ok: true, estado: "preparando", comando: ATALHOS[comando].rotulo });
 }
 
