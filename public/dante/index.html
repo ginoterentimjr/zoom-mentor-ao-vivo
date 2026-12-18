@@ -360,6 +360,15 @@ async function inicio() {
             <input class="campo" id="b-convites" type="password" placeholder="${c.convites_configurado ? "Conectada. Cole outro endereço para trocar." : "https://calendar.google.com/calendar/ical/.../basic.ics"}">
           </div>
           <div class="cartao">
+            <div class="sobrancelha">02b · Caixa e agenda do Dante</div>
+            <h2>O Dante lê os e-mails e a <em>agenda</em> dele</h2>
+            <p class="ajuda">Um Apps Script na conta <b>dante.ginoterentim@gmail.com</b> entrega a cada 5 minutos os e-mails novos e os convites da agenda. Só e-mails de @ginoterentim.com entram na memória que ele usa para responder; só reuniões com alguém da empresa colocam o Dante na sala.</p>
+            <div id="caixa-estado" class="ajuda">Carregando…</div>
+            <div class="linha-acoes"><button class="btn btn-pequeno btn-tinta" id="cx-chave">Gerar a chave do Apps Script</button><button class="btn btn-pequeno" id="cx-script">Copiar o script</button><button class="btn btn-pequeno" id="cx-reindexar">Reindexar a memória</button></div>
+            <div id="cx-chave-res"></div>
+            <div id="cx-lista" style="margin-top:10px"></div>
+          </div>
+          <div class="cartao">
             <div class="sobrancelha">03 · Acesso dos outros Dantes</div>
             <h2>Chave de <em>leitura</em></h2>
             <p class="ajuda">Os Dantes do Claude leem as atas e as transcrições em DANTE/Reunioes, no Dropbox. Para o Dante do GPT, gere uma chave de leitura e use a especificação abaixo numa Action.</p>
@@ -388,6 +397,21 @@ async function inicio() {
       const r = await chamar("/api/dante/chave_externa", { method: "POST" });
       $("#b-chave-res").innerHTML = `<div class="aviso" style="margin-top:12px;background:#FDF1EA;color:var(--tinta)"><b>Copie agora, ela não aparece de novo:</b><br><code style="word-break:break-all;font-size:13px">${esc(r.chave)}</code></div>`;
     };
+    (async () => {
+      try {
+        const cx = await chamar("/api/dante/caixa");
+        $("#caixa-estado").innerHTML = `${cx.chave_configurada ? "Chave criada." : "<b>Falta gerar a chave.</b>"} ${cx.ultima_sincronizacao ? `Última entrega: ${fmtData(cx.ultima_sincronizacao)}.` : "O script ainda não entregou nada."} ${cx.emails.length} e-mails recebidos.`;
+        $("#cx-lista").innerHTML = cx.emails.slice(0, 12).map((e) => `<div class="item"><div class="t">${esc(e.assunto)}<small>${esc(e.de)} · ${fmtData(e.data)}${e.confiavel ? (e.indexado ? " · na memória" : " · indexando") : " · fora da memória (remetente externo)"}</small></div></div>`).join("");
+      } catch (err) { $("#caixa-estado").textContent = "Não consegui ler a caixa do Dante."; }
+    })();
+    $("#cx-chave").onclick = async () => {
+      if (!confirm("Gerar a chave do Apps Script? Se já existir uma, a anterior deixa de funcionar.")) return;
+      const r = await chamar("/api/dante/chave_entrada", { method: "POST" });
+      $("#cx-chave-res").innerHTML = `<div class="aviso" style="margin-top:12px;background:#FDF1EA;color:var(--tinta)"><b>Copie agora e cole no Apps Script, em Propriedades do script, com o nome DANTE_CHAVE. Ela não aparece de novo:</b><br><code style="word-break:break-all;font-size:13px">${esc(r.chave)}</code> <button class="btn btn-pequeno" id="cx-copiar-chave">Copiar</button></div>`;
+      $("#cx-copiar-chave").onclick = async () => { await navigator.clipboard.writeText(r.chave); toast("Chave copiada."); };
+    };
+    $("#cx-script").onclick = async () => { const t = await (await fetch("/dante/apps-script.gs", { cache: "no-store" })).text(); await navigator.clipboard.writeText(t); toast("Script copiado. Cole em script.google.com, na conta do Dante."); };
+    $("#cx-reindexar").onclick = async () => { const r = await chamar("/api/dante/memoria/reindexar", { method: "POST" }); toast(`Memória em dia: ${r.atas} atas novas.`); };
     $("#b-salvar").onclick = async () => {
       const corpo = { base: $("#b-base").value, base_arquivos: $("#b-arquivos").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value, proativo: $("#b-proativo").checked ? "sim" : "nao" };
       const ics = $("#b-ics").value.trim(); if (ics) corpo.agenda_ics = ics;

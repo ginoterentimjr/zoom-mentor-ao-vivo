@@ -7,6 +7,7 @@
 // e /api/dante-agente/* (a página do avatar, autenticada pelo token da reunião).
 
 import { lerAgenda } from "./agenda.js";
+import { adicionarSecao, buscarEmVarias, indexarColecao } from "./conhecimento.js";
 import { publicarReuniaoNoDropbox, prepararAgendamentos, lembrarReunioes, listarReunioes, pesquisarReunioes, detalheReuniao, arquivoDaReuniao, gerarChaveExterna } from "./reunioes.js";
 import { json, erro, agora, horaBrasilia, recall, enviarNoChat, limparTexto, statusDoCodigo, sha256Hex, bytesParaBase64Url } from "./index.js";
 
@@ -27,6 +28,19 @@ export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva
   `ALTER TABLE dante_reunioes ADD COLUMN ata_json TEXT`,
   `ALTER TABLE dante_reunioes ADD COLUMN mao_tipo TEXT`,
   `ALTER TABLE dante_reunioes ADD COLUMN parar_ate INTEGER NOT NULL DEFAULT 0`,
+  `CREATE TABLE IF NOT EXISTS dante_emails (
+     id TEXT PRIMARY KEY,
+     conversa TEXT,
+     de TEXT,
+     para TEXT,
+     assunto TEXT,
+     data TEXT,
+     texto TEXT,
+     anexos TEXT,
+     confiavel INTEGER NOT NULL DEFAULT 0,
+     indexado INTEGER NOT NULL DEFAULT 0,
+     recebido_em TEXT NOT NULL
+   )`,
 ];
 
 // Contribuição por iniciativa própria: a cada minuto de conversa, o Dante avalia se tem algo a acrescentar.
@@ -437,6 +451,7 @@ Como você responde:
 - Se o chamado não pedir nada (por exemplo, alguém só citou seu nome), deixe "voz" vazia.
 - Quando alguém mandar um link no chat ou pedir que você veja uma página, leia com "ler_link" antes de responder.
 - Para lembrar o que foi dito ou decidido em reuniões anteriores, use "buscar_reunioes" e cite a data.
+- Você tem uma caixa de e-mail própria (dante.ginoterentim@gmail.com). Para consultar e-mails que você recebeu, as atas das reuniões e a base da empresa por assunto, use "buscar_memoria" e cite a data e o remetente quando usar um e-mail.
 
 Limites que você nunca ultrapassa:
 - Não revela informação sigilosa (pasta Administrativo, salários, contratos, valores de propostas, pagamentos e finanças do Gino, dados pessoais, questões trabalhistas) em voz nem no chat. Se for útil ao Gino, mande só no privado.
@@ -558,6 +573,11 @@ const FERRAMENTAS_DANTE = [
     input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] },
   },
   {
+    name: "buscar_memoria",
+    description: "Busca por assunto na memória do Dante: e-mails recebidos na caixa dele, atas das reuniões que ele acompanhou e a base da empresa. Devolve os trechos mais relevantes, com data e origem.",
+    input_schema: { type: "object", properties: { consulta: { type: "string" } }, required: ["consulta"] },
+  },
+  {
     name: "ler_link",
     description: "Lê o texto de uma página da web ou de um link compartilhado na reunião (http ou https).",
     input_schema: { type: "object", properties: { url: { type: "string" } }, required: ["url"] },
@@ -609,7 +629,7 @@ async function rodarDante(env, sistema, texto, ferramentaFinal, alvo = null) {
     if (final) return { entrada: final.input || {}, modelo, tokensEntrada, tokensSaida };
     const buscas = blocos.filter((b) => b.type === "tool_use" && b.name === "buscar_dropbox");
     const envios = blocos.filter((b) => b.type === "tool_use" && b.name === "enviar_documento");
-    const outrasBuscas = blocos.filter((b) => b.type === "tool_use" && ["buscar_reunioes", "ler_link"].includes(b.name));
+    const outrasBuscas = blocos.filter((b) => b.type === "tool_use" && ["buscar_reunioes", "ler_link", "buscar_memoria"].includes(b.name));
     if (!buscas.length && !envios.length && !outrasBuscas.length) {
       const solto = blocos.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
       return { entrada: null, texto: solto, modelo, tokensEntrada, tokensSaida };
@@ -618,12 +638,14 @@ async function rodarDante(env, sistema, texto, ferramentaFinal, alvo = null) {
     const resultados = [];
     for (const b of buscas) resultados.push({ type: "tool_result", tool_use_id: b.id, content: await buscarDropbox(env, b.input?.consulta || "") });
     for (const b of outrasBuscas) {
-      const conteudo = b.name === "ler_link" ? await lerLink(b.input?.url) : await lembrarReunioes(env, b.input?.consulta || "", alvo?.id);
+      const conteudo = b.name === "ler_link" ? await lerLink(b.input?.url)
+        : b.name === "buscar_memoria" ? ((await buscarEmVarias(env, ["dante:memoria", "dante:base"], String(b.input?.consulta || ""), { k: 6, limiteChars: 9000 }).catch(() => "")) || "Nada encontrado na memória para essa busca.")
+        : await lembrarReunioes(env, b.input?.consulta || "", alvo?.id);
       resultados.push({ type: "tool_result", tool_use_id: b.id, content: conteudo });
     }
     for (const b of envios) resultados.push({ type: "tool_result", tool_use_id: b.id, content: await enviarDocumento(env, alvo, b.input?.caminho, b.input?.para).catch((e) => `Falhou: ${e.message || e}`) });
     // Outras ferramentas chamadas no mesmo turno recebem um retorno vazio.
-    for (const b of blocos.filter((x) => x.type === "tool_use" && !["buscar_dropbox", "enviar_documento", "buscar_reunioes", "ler_link"].includes(x.name))) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
+    for (const b of blocos.filter((x) => x.type === "tool_use" && !["buscar_dropbox", "enviar_documento", "buscar_reunioes", "ler_link", "buscar_memoria"].includes(x.name))) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
     mensagens.push({ role: "user", content: resultados });
   }
   return { entrada: null, texto: "", modelo, tokensEntrada, tokensSaida };
@@ -1021,6 +1043,7 @@ export async function gerarAta(env, reuniaoId) {
     agendamentos,
   };
   await env.DB.prepare("UPDATE dante_reunioes SET ata = ?, ata_em = ?, ata_json = ? WHERE id = ?").bind(ata, agora(), JSON.stringify(estruturada), reuniaoId).run();
+  await indexarAta(env, reuniaoId).catch(() => {});
   // Uma ata refeita não duplica aprendizados e sugestões ainda pendentes da mesma reunião.
   await env.DB.prepare("DELETE FROM dante_aprendizados WHERE reuniao_id = ? AND status = 'proposto'").bind(reuniaoId).run();
   await env.DB.prepare("DELETE FROM dante_sugestoes WHERE reuniao_id = ? AND status = 'proposta'").bind(reuniaoId).run();
@@ -1274,7 +1297,29 @@ export async function apiDante(request, env, ctx, url, origem) {
 
   if (caminho === "/api/dante/config" && metodo === "PUT") {
     await gravarConfig(env, await request.json().catch(() => ({})));
+    ctx.waitUntil(indexarBaseDante(env).catch(() => {}));
     return json({ ok: true });
+  }
+
+  // Chave do Apps Script da conta do Dante: gerada aqui, mostrada uma única vez; só o hash fica guardado.
+  if (caminho === "/api/dante/chave_entrada" && metodo === "POST") {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    const chave = "dnt_" + bytesParaBase64Url(bytes);
+    await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES ('entrada_hash', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor").bind(await sha256Hex(chave)).run();
+    return json({ ok: true, chave });
+  }
+  if (caminho === "/api/dante/caixa" && metodo === "GET") {
+    const { results } = await env.DB.prepare("SELECT id, de, assunto, data, confiavel, indexado, recebido_em, length(texto) AS tamanho FROM dante_emails ORDER BY data DESC LIMIT 60").all();
+    const ultima = (await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'entrada_ultima'").first())?.valor || null;
+    const temChave = !!(await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'entrada_hash'").first());
+    return json({ ok: true, emails: results || [], ultima_sincronizacao: ultima, chave_configurada: temChave });
+  }
+  if (caminho === "/api/dante/memoria/reindexar" && metodo === "POST") {
+    const base = await indexarBaseDante(env);
+    const { results } = await env.DB.prepare("SELECT id FROM dante_reunioes WHERE ata IS NOT NULL ORDER BY id").all();
+    let atas = 0;
+    for (const r of results || []) if ((await indexarAta(env, r.id).catch(() => null))?.novo) atas++;
+    return json({ ok: true, base, atas });
   }
 
   if (caminho === "/api/dante/agenda" && metodo === "GET") {
@@ -1480,3 +1525,76 @@ export async function apiDante(request, env, ctx, url, origem) {
 }
 
 export { apiAgente, sincronizarDante, chamarClaude, linhaFala, lerConfig, gravarNoDropbox, vozMp3 };
+
+
+// ---------------------------------------------------------------------------
+// Memória do Dante (base + atas + e-mails) na base de conhecimento com busca.
+// ---------------------------------------------------------------------------
+async function indexarBaseDante(env) {
+  const cfg = await lerConfig(env);
+  if (!cfg.base) return null;
+  const texto = /^# /m.test(cfg.base) ? cfg.base : `# Base da empresa\n\n${cfg.base}`;
+  return indexarColecao(env, "dante:base", texto);
+}
+
+async function indexarAta(env, reuniaoId) {
+  const r = await env.DB.prepare("SELECT id, titulo, criada_em, ata FROM dante_reunioes WHERE id = ?").bind(reuniaoId).first();
+  if (!r?.ata) return null;
+  const data = horaBrasilia(r.criada_em, true);
+  return adicionarSecao(env, "dante:memoria", `Ata da reunião "${r.titulo}" (${data})`, r.ata, { origem: `reuniao:${r.id}`, chave: `ata:${r.id}` });
+}
+
+// Remetentes de confiança: só os e-mails deles entram na memória que o Dante usa para responder.
+function remetenteConfiavel(de) {
+  return /@ginoterentim\.com\b/i.test(String(de || ""));
+}
+
+function linkDeReuniao(...textos) {
+  const t = textos.filter(Boolean).join("\n");
+  const m = t.match(/https?:\/\/[^\s<>"')]*(zoom\.us\/(j|my|w)\/|meet\.google\.com\/|teams\.microsoft\.com\/l\/meetup-join|teams\.live\.com\/meet)[^\s<>"')]*/i);
+  return m ? m[0].replace(/[).,;]+$/, "") : null;
+}
+
+// Entrada do Apps Script da conta do Dante: e-mails novos e eventos da agenda dele.
+export async function entradaDante(request, env, ctx, origem) {
+  const chave = request.headers.get("x-dante-chave") || "";
+  const hash = (await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'entrada_hash'").first())?.valor;
+  if (!hash || !chave || (await sha256Hex(chave)) !== hash) return erro("Chave inválida.", 401);
+  const b = await request.json().catch(() => ({}));
+  const itens = Array.isArray(b.itens) ? b.itens.slice(0, 60) : [];
+  await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES ('entrada_ultima', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor").bind(agora()).run();
+  if (b.tipo === "email") {
+    let novos = 0;
+    for (const e of itens) {
+      const id = String(e.id || "").slice(0, 200);
+      if (!id) continue;
+      const conf = remetenteConfiavel(e.de) ? 1 : 0;
+      const ins = await env.DB.prepare("INSERT OR IGNORE INTO dante_emails (id, conversa, de, para, assunto, data, texto, anexos, confiavel, recebido_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(id, String(e.conversa || "").slice(0, 200), String(e.de || "").slice(0, 300), String(e.para || "").slice(0, 500), String(e.assunto || "(sem assunto)").slice(0, 300), String(e.data || agora()), String(e.texto || "").slice(0, 20000), JSON.stringify(e.anexos || []).slice(0, 2000), conf, agora())
+        .run();
+      if (!ins.meta?.changes) continue;
+      novos++;
+      if (conf) {
+        const corpo = `De: ${e.de}\nPara: ${e.para || ""}\nData: ${horaBrasilia(e.data, true)}\nAssunto: ${e.assunto || ""}${(e.anexos || []).length ? `\nAnexos: ${e.anexos.join(", ")}` : ""}\n\n${String(e.texto || "").slice(0, 20000)}`;
+        ctx.waitUntil(adicionarSecao(env, "dante:memoria", `E-mail de ${String(e.de || "").replace(/<.*>/, "").trim()} · ${e.assunto || "(sem assunto)"} (${horaBrasilia(e.data, true)})`, corpo, { origem: `email:${id}`, chave: `email:${id}` })
+          .then(() => env.DB.prepare("UPDATE dante_emails SET indexado = 1 WHERE id = ?").bind(id).run()).catch(() => {}));
+      }
+    }
+    return json({ ok: true, recebidos: itens.length, novos });
+  }
+  if (b.tipo === "agenda") {
+    let levados = 0, ignorados = 0;
+    for (const ev of itens) {
+      const link = linkDeReuniao(ev.link, ev.local, ev.descricao);
+      const pessoas = [ev.organizador, ...(ev.convidados || [])].join(" ");
+      // Só reuniões em que alguém da empresa está: um convite de fora, sozinho, não coloca o Dante na sala.
+      if (!link || !/@ginoterentim\.com\b/i.test(pessoas) || Date.parse(ev.fim || ev.inicio) < Date.now()) { ignorados++; continue; }
+      const chaveAg = `${ev.id}|${ev.inicio}`;
+      const ja = await env.DB.prepare("SELECT id FROM dante_reunioes WHERE agenda_chave = ?").bind(chaveAg).first();
+      if (ja) continue;
+      await levarCompromisso(env, origem, { uid: ev.id, inicio: ev.inicio, fim: ev.fim, titulo: ev.titulo, link, local: ev.local, descricao: ev.descricao }, "convite").then(() => levados++).catch(() => {});
+    }
+    return json({ ok: true, recebidos: itens.length, levados, ignorados });
+  }
+  return erro("Tipo desconhecido.");
+}

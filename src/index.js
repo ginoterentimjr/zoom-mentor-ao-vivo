@@ -3,11 +3,11 @@
 // a Claude decide se responde, com base no caderno de cada curso.
 
 import { garantirConhecimento, indexarColecao, buscar as buscarConhecimento, estadoColecao, ancoraDoTexto, ANCORA_CURSO, perguntaAmpla, sha, completarVetores } from "./conhecimento.js";
-import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
+import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, apiAgente, atualizarStatusDante, sincronizarDante, chamouDante } from "./dante.js";
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.14.1";
+const VERSAO = "2.15.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1538,6 +1538,7 @@ async function api(request, env, ctx, url) {
 
   // Volta do Dropbox: chega de outro site (sem o cookie do painel) e é protegida pelo código de estado.
   if (caminho === "/api/dante/dropbox/retorno") return apiDante(request, env, ctx, url, url.origin);
+  if (caminho === "/api/dante/entrada" && metodo === "POST") return entradaDante(request, env, ctx, url.origin);
 
   if (!(await autenticado(request, env))) return erro("Entre com a senha do painel.", 401);
 

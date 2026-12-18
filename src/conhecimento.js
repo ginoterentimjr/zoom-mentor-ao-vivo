@@ -363,3 +363,38 @@ export function ancoraDoTexto(texto, regra = ANCORA_CURSO) {
     .map((s) => `# ${s.titulo}\n\n${s.corpo}`)
     .join("\n\n");
 }
+
+// ---------------------------------------------------------------------------
+// Memória que só cresce (e-mails, atas): acrescenta uma seção sem reindexar a coleção inteira.
+// ---------------------------------------------------------------------------
+export async function adicionarSecao(env, colecao, titulo, corpo, { origem = null, chave = null } = {}) {
+  const fts = await garantirConhecimento(env);
+  const h = chave ? await sha(`chave:${chave}`) : await sha(`${titulo}\n${corpo}`);
+  const ja = await env.DB.prepare("SELECT id FROM kb_secoes WHERE colecao = ? AND hash = ?").bind(colecao, h).first();
+  if (ja) return { novo: false, secao_id: ja.id };
+  const ordem = ((await env.DB.prepare("SELECT MAX(ordem) AS m FROM kb_secoes WHERE colecao = ?").bind(colecao).first())?.m ?? -1) + 1;
+  const ins = await env.DB.prepare("INSERT INTO kb_secoes (colecao, titulo, hash, ancora, ordem, tamanho, origem, atualizado_em) VALUES (?, ?, ?, 0, ?, ?, ?, ?)")
+    .bind(colecao, String(titulo).slice(0, 300), h, ordem, String(corpo).length, origem, new Date().toISOString()).run();
+  const secaoId = ins.meta.last_row_id;
+  const trechos = dividirTrechos(String(titulo), String(corpo));
+  const lote = trechos.map((t, i) => env.DB.prepare("INSERT INTO kb_trechos (secao_id, colecao, ordem, titulo, texto) VALUES (?, ?, ?, ?, ?)").bind(secaoId, colecao, i, t.titulo.slice(0, 400), t.texto));
+  for (let i = 0; i < lote.length; i += 50) await env.DB.batch(lote.slice(i, i + 50));
+  if (fts) await env.DB.prepare("INSERT INTO kb_fts (texto, titulo, colecao, trecho_id) SELECT texto, titulo, colecao, id FROM kb_trechos WHERE secao_id = ?").bind(secaoId).run();
+  await completarVetores(env, colecao, 60);
+  const tot = await env.DB.prepare("SELECT COUNT(*) AS n, SUM(emb IS NOT NULL) AS v, (SELECT COUNT(*) FROM kb_secoes WHERE colecao = ?) AS s FROM kb_trechos WHERE colecao = ?").bind(colecao, colecao).first();
+  await env.DB.prepare(
+    `INSERT INTO kb_colecoes (colecao, fonte_hash, versao, secoes, trechos, com_vetor, atualizado_em) VALUES (?, 'incremental', ?, ?, ?, ?, ?)
+     ON CONFLICT(colecao) DO UPDATE SET versao = excluded.versao, secoes = excluded.secoes, trechos = excluded.trechos, com_vetor = excluded.com_vetor, atualizado_em = excluded.atualizado_em`
+  ).bind(colecao, await sha(`${colecao}:${tot?.n}:${tot?.v}:${Date.now()}`), tot?.s || 0, tot?.n || 0, tot?.v || 0, new Date().toISOString()).run();
+  return { novo: true, secao_id: secaoId, trechos: trechos.length };
+}
+
+// Busca em várias coleções e junta os resultados (por exemplo, base do Dante + memória do Dante).
+export async function buscarEmVarias(env, colecoes, consulta, opcoes = {}) {
+  const partes = [];
+  for (const c of colecoes) {
+    const r = await buscar(env, c, consulta, { ...opcoes, k: opcoes.k || 6 }).catch(() => ({ texto: "" }));
+    if (r.texto) partes.push(r.texto);
+  }
+  return partes.join("\n\n");
+}
