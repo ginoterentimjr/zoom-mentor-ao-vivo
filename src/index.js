@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.13";
+const VERSAO = "2.7.14";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -798,8 +798,15 @@ async function avisarProfessorReservado(env, sessaoId, texto) {
 }
 
 function chamouMentor(texto) {
+  // Só conta como chamado quando o professor fala COM o mentor (vocativo), e não SOBRE ele.
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  return /\b(ment(or|ora|ores|ou|ol)|pionira)\b/.test(t);
+  if (!/\bment(or|ora)\b/.test(t)) return false;
+  if (/\b(o|do|no|ao|pelo|pro|para o|um|esse|este|nosso|meu|seu|teu|a|da|na|uma)\s+ment(or|ora)\b/.test(t) &&
+      !/\b(e ai|ei|oi|ola|fala|diz|diga|pode falar|pode perguntar|e voce|bora|me diz|conta|olha|escuta)[\s,!.]*ment(or|ora)\b/.test(t)) return false;
+  if (/\b(e ai|ei|oi|ola|fala|diz|diga|pode falar|pode perguntar|e voce|bora|me diz|conta|olha|escuta|valeu|obrigad[oa])[\s,!.]*ment(or|ora)\b/.test(t)) return true;
+  if (/^\s*ment(or|ora)\b/.test(t)) return true;
+  if (/\bment(or|ora)\s*[,?!]/.test(t)) return true;
+  return false;
 }
 
 async function atenderMentorPorVoz(env, sessaoId, falaId) {
