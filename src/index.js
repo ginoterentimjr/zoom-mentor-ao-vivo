@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.16.9";
+const VERSAO = "2.17.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1161,6 +1161,19 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
         `Você foi chamado pelo nome e vai responder EM VOZ, ao vivo, para a turma inteira, de 20 a 40 segundos (de 40 a 90 palavras). Responda exatamente ao que foi pedido, com base no que ouviu da aula e no caderno. ${comum} ` +
         `O professor chamou você pelo nome: responda SEMPRE, mesmo que a pergunta seja curta ou em tom de brincadeira. ` +
         (podePerguntar ? `Se enriquecer a conversa, você pode terminar com UMA pergunta curta ao professor (no máximo uma; não faça isso toda vez). ` : `Não termine com pergunta.`);
+    // Chat da aula: o mentor "ouve" o chat também, e sintetiza as perguntas quando o professor pede.
+    const pedidoTxt = `${pergunta || ""} ${atalho?.pedido || ""}`;
+    const querChat = /\bchat\b|pergunt|d[uú]vid|repet|sintet|agrup/i.test(pedidoTxt);
+    const { results: chatAula } = await env.DB.prepare(
+      "SELECT * FROM (SELECT id, autor, texto, recebida_em FROM mensagens WHERE sessao_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id"
+    ).bind(sessaoId, querChat ? 250 : 25).all().catch(() => ({ results: [] }));
+    const chatTxt = (chatAula || []).map((m) => `[${horaBrasilia(m.recebida_em)}] ${String(m.autor || "?").split(" ")[0]}: ${String(m.texto || "").slice(0, 400)}`).join("\n");
+    const blocoChat = chatTxt
+      ? `Chat da aula (mensagens escritas pelos participantes${querChat ? ", todas" : ", as mais recentes"}):\n${chatTxt}\n\n` +
+        (querChat
+          ? `Se o professor pediu algo sobre as perguntas ou dúvidas do chat (as mais repetidas, uma síntese, um agrupamento): leia TODAS as mensagens acima, agrupe as perguntas por tema, diga quais temas aparecem mais (com uma contagem aproximada de quantas pessoas perguntaram) e, quando ele pedir uma síntese, formule UMA pergunta que reúna as principais dúvidas. Não cite nomes de participantes. Para esse pedido, pode falar até 60 segundos (até 140 palavras).\n\n`
+          : "")
+      : "";
     const consultaVoz = atalho ? `${atalho.pedido}\n${String(recenteTxt || "").slice(-2500)}` : `${pergunta}\n${String(recenteTxt || "").slice(-1200)}`;
     const conh = await conhecimentoDoCurso(env, curso, consultaVoz, { ampla: !!atalho && String(recenteTxt || "").length < 400 });
     const pedirVoz = async (reforco) => {
@@ -1172,7 +1185,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
             role: "user",
             content: [
               ...(antiga ? [{ type: "text", text: `Transcrição automática da aula (parte anterior; pode ter erros de reconhecimento):\n${antiga}`, cache_control: { type: "ephemeral" } }] : []),
-              { type: "text", text: `${blocoTrechos(conh)}Transcrição mais recente:\n${recenteTxt || "(nada)"}\n\n${pedido}\n\nRegistre pela ferramenta "decidir" com decisao "responder" e, em "resposta", o texto exato que você vai FALAR.${reforco ? " ATENÇÃO: a tentativa anterior veio curta demais; agora traga a resposta completa." : ""}` },
+              { type: "text", text: `${blocoTrechos(conh)}${blocoChat}Transcrição mais recente:\n${recenteTxt || "(nada)"}\n\n${pedido}\n\nRegistre pela ferramenta "decidir" com decisao "responder" e, em "resposta", o texto exato que você vai FALAR.${reforco ? " ATENÇÃO: a tentativa anterior veio curta demais; agora traga a resposta completa." : ""}` },
             ],
           }],
           tools: FERRAMENTAS_MENTOR,
