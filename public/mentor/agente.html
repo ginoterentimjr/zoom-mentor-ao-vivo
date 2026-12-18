@@ -252,11 +252,22 @@ function quadro(agora){
   // Luz que corre pelo anel
   x.save();
   x.globalCompositeOperation = "lighter";
-  const ang = t * (falando ? 1.6 : pensandoVoz ? 1.1 : .55);
-  const forca = falando ? .5 + energia * 1.2 : pensandoVoz ? .35 : .22;
+  const ang = t * (falando ? 1.6 : sinal ? 1.4 : pensandoVoz ? 1.1 : .55);
+  const forca = falando ? .5 + energia * 1.2 : sinal ? .9 : pensandoVoz ? .35 : .22;
+  // Sinal do atalho no anel inteiro: âmbar enquanto prepara, verde piscando antes de falar.
+  const corSinal = sinal === "pronto" ? "80,235,120" : "255,176,48";
+  if (sinal){
+    const pis = sinal === "pronto" ? .55 + .45 * Math.abs(Math.sin(t * 6.5)) : .5 + .3 * (Math.sin(t * 2.6) * .5 + .5);
+    x.globalCompositeOperation = "source-over";
+    x.shadowColor = `rgba(${corSinal},${pis})`; x.shadowBlur = 38;
+    x.strokeStyle = `rgba(${corSinal},${pis})`; x.lineWidth = 14; x.lineCap = "round";
+    x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, 0, 6.283); x.stroke();
+    x.shadowBlur = 0;
+    x.globalCompositeOperation = "lighter";
+  }
   for (let i = 0; i < 18; i++){
     const a0 = ang + i * .035;
-    x.strokeStyle = `rgba(255,214,170,${forca * (1 - i / 18)})`;
+    x.strokeStyle = sinal ? `rgba(${corSinal},${forca * (1 - i / 18)})` : `rgba(255,214,170,${forca * (1 - i / 18)})`;
     x.lineWidth = 10; x.lineCap = "round";
     x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, a0, a0 + .04); x.stroke();
   }
