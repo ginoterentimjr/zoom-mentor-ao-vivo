@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.11.0";
+const VERSAO = "2.11.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1138,8 +1138,11 @@ async function apiAtalho(request, env, ctx, url) {
     if (jaMao) return json({ ok: false, estado: "mao_levantada", mensagem: "O mentor já está com a mão levantada." });
   }
   const ocupado = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND (status = 'pensando' AND criada_em > ? OR status = 'pronta' AND criada_em > ?)")
-    .bind(sessao.id, new Date(Date.now() - 45000).toISOString(), new Date(Date.now() - 3 * 60000).toISOString()).first();
-  if (ocupado?.n) return json({ ok: false, estado: "ocupado", mensagem: "O mentor já está preparando ou dando uma fala." });
+    .bind(sessao.id, new Date(Date.now() - 45000).toISOString(), new Date(Date.now() - 50000).toISOString()).first();
+  if (ocupado?.n) {
+    await registrarEvento(env, sessao.curso_id, sessao.id, "atalho_ocupado", `${ATALHOS[comando].rotulo} (ele já estava preparando ou dando uma fala)`);
+    return json({ ok: false, estado: "ocupado", mensagem: "O mentor já está preparando ou dando uma fala." });
+  }
   await registrarEvento(env, sessao.curso_id, sessao.id, "atalho", ATALHOS[comando].rotulo);
   // O toque segura a requisição enquanto a fala é preparada: o waitUntil sozinho só garante 30 s depois da resposta.
   await manterVivo(ctx, atenderMentorPorVoz(env, sessao.id, null, { comando }), 25000);
