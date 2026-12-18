@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.13.3";
+const VERSAO = "2.13.4";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1014,7 +1014,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
         `O que ele pediu: ${atalho.pedido}\n\n` +
         (atalho.mao ? `Abra agradecendo a palavra ao professor pelo primeiro nome, de forma breve e natural. `
           : `Abra com uma entrada curta e natural, de quem pede licença para contribuir (por exemplo chamando o professor pelo primeiro nome, "..., aproveitando esse ponto", ou "Turma, um detalhe que vale ouro aqui"; varie, não use sempre a mesma). `) +
-        `Baseie-se no que está sendo discutido AGORA, no fim da transcrição. Se a transcrição recente estiver vazia, curta ou sem assunto claro, use o tema do curso e do encontro de hoje (o caderno) e traga algo útil do mesmo jeito. Você SEMPRE fala: nunca deixe "resposta" vazia.\n\n` +
+        `Baseie-se no que está sendo discutido AGORA, no fim da transcrição. Se a transcrição recente estiver vazia, curta ou sem assunto claro, apoie-se no caderno: o que já foi falado nos encontros anteriores (resumos e transcrições), os insights e as perguntas da turma nesses encontros e o conteúdo do curso; traga algo útil do mesmo jeito, ligando, se possível, a um momento de um encontro anterior. Você SEMPRE fala: nunca deixe "resposta" vazia.\n\n` +
         `O que você já falou em voz nesta aula (não repita):\n${(jaFalou || []).map((j) => `- ${j.voz}`).join("\n") || "(nada)"}\n\n` +
         `Fale EM VOZ, ao vivo, para a turma inteira, de 25 a 45 segundos (de 55 a 100 palavras). ${comum} ` +
         (opcoes.comando === "pergunta" ? "" : "Não termine com pergunta ao professor.")
