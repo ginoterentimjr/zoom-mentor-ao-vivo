@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.15.0";
+const VERSAO = "2.16.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -554,6 +554,9 @@ Como escrever a resposta (só quando a decisão for "responder"):
 - Use a terminologia exata do caderno. Quando ajudar, termine com uma pergunta curta que faça a pessoa pensar na aplicação.
 - Nunca use travessão. Evite a construção "não é X, é Y".
 - Nunca invente fatos, números, páginas ou citações. Se o caderno não sustentar a resposta, a decisão é "professor".
+- Precisão de prova: use o vocabulário do Scrum Guide 2020 ("responsabilidades", nunca "papéis"; "eventos", nunca "cerimônias"; Developers, Meta do Produto, Meta da Sprint). Não chame de "equivalente" o que é só parecido ou próximo, e não transforme em regra absoluta o que o Guia não diz de forma absoluta.
+- Não atribua uma afirmação ao professor, ao Manifesto Ágil, ao Guia ou a um autor se ela não estiver no caderno com essa origem. Não diga com que frequência um tema "cai na prova" sem base no caderno.
+- A pergunta final, quando houver, é curta, completa e aberta, e não pressupõe que a pessoa tem time, empresa ou organização ("na sua experiência", "no seu contexto").
 - Não cite o que outro participante escreveu, a não ser que a própria pergunta faça referência a isso.
 - Se a mensagem tiver várias dúvidas, responda à principal.
 
@@ -597,6 +600,13 @@ function blocoTrechos(conh) {
   if (conh.modo !== "busca") return "";
   return `TRECHOS DO CADERNO ENCONTRADOS PARA ESTE MOMENTO (busca no restante do caderno: roteiros e falas dos slides, transcrições, Guia do Scrum, perguntas e respostas, glossário):\n\n${conh.trechos || "(a busca não encontrou trechos; use a âncora ou a ferramenta buscar_caderno)"}\n\n`;
 }
+
+const TEXTO_REVISAO = `REVISÃO ANTES DE PUBLICAR. Releia o seu rascunho como um examinador da Scrum.org e como o professor leria no chat:
+1. Cada afirmação técnica está sustentada pela âncora, pelos trechos ou pelo Scrum Guide 2020? Corte ou ajuste o que exagera ("equivalente" para o que é só próximo, regra absoluta que o Guia não diz) ou o que não tem base.
+2. Alguma atribuição (ao professor, ao Manifesto, ao Guia, a um autor, a um encontro) não está no material com essa origem? Retire.
+3. Vocabulário do Guia 2020: responsabilidades (nunca papéis), eventos (nunca cerimônias).
+4. Responde exatamente ao que foi perguntado, em até cinco frases, sem travessão, sem "não é X, é Y", sem contrariar o professor, com pergunta final curta, completa e sem pressupor que a pessoa tem time ou empresa?
+Registre a versão final pela ferramenta "decidir" (decisao "responder" com a resposta corrigida, ou igual se já estiver boa; "professor" só se, revendo, não houver base segura). Em "motivo", diga em poucas palavras o que mudou.`;
 
 const NOTA_BUSCA = `\n\nCOMO O CADERNO CHEGA ATÉ VOCÊ: em duas partes. A ÂNCORA, logo abaixo, vem sempre (instruções do agente, resumos de todos os encontros, treino de prova). Os TRECHOS ENCONTRADOS vêm na mensagem, escolhidos por uma busca no restante do caderno (roteiros, transcrições, Guia do Scrum, perguntas e respostas). Se a resposta exigir algo que não está na âncora nem nos trechos, chame "buscar_caderno" com outras palavras (no máximo duas vezes) antes de decidir; só encaminhe ao professor se, depois da busca, o caderno de fato não sustentar a resposta.`;
 
@@ -774,7 +784,35 @@ async function decidirEResponder(env, curso, historico, msg, opcoes = {}) {
     decisao = "professor";
     saida.motivo = `Resposta veio vazia (${dados.stop_reason || "sem motivo"}); encaminhada ao professor. ${saida.motivo || ""}`.trim();
   }
+  // Revisão do texto final antes de sair no chat (mesmo prefixo em cache): confere cada afirmação contra a
+  // âncora e os trechos e corrige o que exagera, inventa ou foge do vocabulário do Guia.
+  let revisao = null;
+  if (decisao === "responder" && !opcoes.semRevisao && env.REVISAO_MENTOR !== "nao") {
+    try {
+      const blocos = (dados.content || []).filter((b) => b.type !== "text" || b.text);
+      const usoD = dados.uso;
+      const rev = await chamarMentor(env, curso, {
+        ...corpo,
+        messages: [
+          ...corpo.messages,
+          { role: "assistant", content: blocos },
+          ...(blocos.some((b) => b.type === "tool_use") ? [{ role: "user", content: [
+            ...blocos.filter((b) => b.type === "tool_use").map((b) => ({ type: "tool_result", tool_use_id: b.id, content: "Rascunho registrado. Antes de publicar, revise." })),
+            { type: "text", text: TEXTO_REVISAO },
+          ] }] : [{ role: "user", content: TEXTO_REVISAO }]),
+        ],
+      }, ["decidir"], 1);
+      const r2 = (rev.content || []).find((b) => b.type === "tool_use" && b.name === "decidir")?.input;
+      if (r2 && ["responder", "professor"].includes(r2.decisao)) {
+        revisao = { mudou: limparTexto(r2.resposta || "") !== limparTexto(saida.resposta || "") || r2.decisao !== decisao, motivo: r2.motivo };
+        if (r2.decisao === "professor") { decisao = "professor"; saida.motivo = `Revisão: ${r2.motivo || "sem base segura"}`; }
+        else if (String(r2.resposta || "").trim()) saida.resposta = r2.resposta;
+      }
+      dados.uso = { entrada: usoD.entrada + rev.uso.entrada, saida: usoD.saida + rev.uso.saida, cacheLido: usoD.cacheLido + rev.uso.cacheLido, cacheGravado: usoD.cacheGravado + rev.uso.cacheGravado, buscas: usoD.buscas + rev.uso.buscas };
+    } catch (e) { revisao = { erro: String(e.message || e).slice(0, 200) }; }
+  }
   return {
+    revisao,
     decisao,
     motivo: String(saida.motivo || "").slice(0, 300),
     resposta: decisao === "responder" ? limparTexto(saida.resposta) : "",
@@ -1760,11 +1798,13 @@ async function api(request, env, ctx, url) {
           const msg = { autor: String(itens[i].autor || "Participante de teste"), texto, recebida_em: (b.quando ? new Date(b.quando) : new Date()).toISOString(), destino: "everyone", autor_anfitriao: 0 };
           const um = async (modo) => {
             const t0 = Date.now();
-            try { const r = await decidirEResponder(env, curso, [], msg, { conhecimento: modo }); return { decisao: r.decisao, resposta: r.resposta, motivo: r.motivo, modo: r.conhecimento, trechos: r.trechos, uso: r.uso, ms: Date.now() - t0 }; }
+            try { const r = await decidirEResponder(env, curso, [], msg, { conhecimento: modo, semRevisao: !!b.semRevisao }); return { decisao: r.decisao, resposta: r.resposta, motivo: r.motivo, modo: r.conhecimento, trechos: r.trechos, uso: r.uso, revisao: r.revisao, ms: Date.now() - t0 }; }
             catch (e) { return { erro: String(e.message || e).slice(0, 300) }; }
           };
-          const [caderno, busca] = await Promise.all([um("caderno"), um("busca")]);
-          saida[i] = { texto, caderno, busca };
+          const modos = Array.isArray(b.modos) && b.modos.length ? b.modos : ["caderno", "busca"];
+          const res = await Promise.all(modos.map((m) => um(m)));
+          saida[i] = { texto };
+          modos.forEach((m, k) => (saida[i][m] = res[k]));
         }
       }
       await Promise.all([1, 2, 3].map(trab));

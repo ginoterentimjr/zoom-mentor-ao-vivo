@@ -171,7 +171,7 @@ assert.equal(ultima.decisao, "responder");
 assert.ok(!/[—–]/.test(ultima.resposta), "sem travessão");
 const envio = chamadas.filter((c) => c.url.includes("send_chat_message")).at(-1);
 assert.equal(envio.corpo.to, "everyone");
-assert.equal(ultima.tokens_entrada, 1000);
+assert.equal(ultima.tokens_entrada, 2000); // rascunho + revisão
 
 // Repetição do mesmo evento (a Recall reenvia): não duplica
 const momento = new Date().toISOString();
