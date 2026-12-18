@@ -855,7 +855,11 @@ export function chamouDante(texto, nome = "Dante") {
   const base = String(nome || "Dante").replace(/\s*\(.*\)\s*/g, "").trim() || "Dante";
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const n = base.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  if (n === "dante") return /\b(dante|danti|dantes|dant)\b/.test(t);
+  if (n === "dante") {
+    if (/\b(dante|danti|dantes|dant|dantchi|dandi|dantee)\b/.test(t)) return true;
+    // A transcrição às vezes ouve "Dani" ou "Danny": vale quando vem depois de um cumprimento ou abre a frase.
+    return /(^|\b(ei|oi|ola|hey|e ai|eai|alo)\b[\s,!.]*)(dani|danny|dany|danni)\b/.test(t.trim());
+  }
   return new RegExp(`\\b${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(t);
 }
 
