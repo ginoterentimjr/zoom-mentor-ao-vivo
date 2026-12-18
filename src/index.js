@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.10.0";
+const VERSAO = "2.10.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1090,7 +1090,12 @@ async function apiAtalho(request, env, ctx, url) {
   const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(Number(cursoTxt)).first();
   if (!curso?.token_atalho || url.searchParams.get("k") !== curso.token_atalho) return erro("não autorizado", 401);
   const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(curso.id).first();
-  if (!sessao) return json({ ok: false, estado: "sem_aula", mensagem: "O mentor não está numa aula agora." });
+  if (!sessao) {
+    // Fora da aula, o toque vale como teste: fica registrado qual comando a tecla chamou.
+    const rot = comando === "pare" ? "Parar" : ATALHOS[comando]?.rotulo;
+    if (rot) await registrarEvento(env, curso.id, null, "atalho_teste", rot);
+    return json({ ok: false, estado: "sem_aula", comando: rot || null, mensagem: "O mentor não está numa aula agora. Toque registrado como teste." });
+  }
   if (comando === "pare") {
     await pararMentor(env, sessao);
     return json({ ok: true, estado: "parou" });
