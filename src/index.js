@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.12.0";
+const VERSAO = "2.12.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1059,6 +1059,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     if (!podePerguntar && opcoes.comando !== "pergunta" && /\?\s*$/.test(voz)) voz = voz.replace(/\s*[^.!?]*\?\s*$/, "").trim() || voz;
     if (!voz) {
       await env.DB.prepare("UPDATE mentor_falas SET status = 'sem_voz', pergunta = ? WHERE id = ?").bind(pergunta, intId).run();
+      await registrarEvento(env, curso.id, sessaoId, "fala_vazia", `${pergunta.slice(0, 80)}: o modelo não devolveu texto`);
       return;
     }
     if (atalho?.mao) {
@@ -1068,7 +1069,11 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     }
     const abriuPergunta = podePerguntar && /\?\s*$/.test(voz) ? 1 : 0;
     const pronta = await env.DB.prepare("UPDATE mentor_falas SET status = 'pronta', voz = ?, pergunta = ?, pergunta_aberta = ? WHERE id = ? AND status = 'pensando'").bind(voz, pergunta, abriuPergunta, intId).run();
-    if (!pronta.meta?.changes) return; // o professor pediu para parar
+    if (!pronta.meta?.changes) {
+      const st = await env.DB.prepare("SELECT status, erro FROM mentor_falas WHERE id = ?").bind(intId).first();
+      await registrarEvento(env, curso.id, sessaoId, "fala_descartada", `[${((Date.now() - inicioEspera) / 1000).toFixed(1)} s] ${pergunta.slice(0, 80)}: ficou "${st?.status}" ${st?.erro || ""} antes de ficar pronta`);
+      return;
+    }
     if (mao) await env.DB.prepare("UPDATE mentor_falas SET status = 'mao_atendida' WHERE id = ?").bind(mao.id).run();
     if (mao?.fixa) await recadoEntregue(env, curso.id);
     await registrarEvento(env, curso.id, sessaoId, atalho ? "mentor_atalho" : replica ? "mentor_replica" : "mentor_falou", `[${((Date.now() - inicioEspera) / 1000).toFixed(1)} s] ${pergunta.slice(0, 200)} → ${voz}`);
