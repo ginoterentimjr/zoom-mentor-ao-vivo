@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.16";
+const VERSAO = "2.7.17";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1538,7 +1538,10 @@ async function api(request, env, ctx, url) {
     }
 
     if (acao === "/falas" && metodo === "GET") {
-      const { results } = await env.DB.prepare("SELECT id, autor, anfitriao, texto, recebida_em FROM aula_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 40").bind(id).all();
+      const de = url.searchParams.get("de"), ate = url.searchParams.get("ate");
+      const { results } = de
+        ? await env.DB.prepare("SELECT id, autor, anfitriao, texto, recebida_em FROM aula_falas WHERE sessao_id = ? AND recebida_em >= ? AND recebida_em <= ? ORDER BY id LIMIT 600").bind(id, de, ate || "9999").all()
+        : await env.DB.prepare("SELECT id, autor, anfitriao, texto, recebida_em FROM aula_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 40").bind(id).all();
       const { results: mf } = await env.DB.prepare("SELECT id, status, erro, pergunta, substr(voz,1,80) AS voz, criada_em FROM mentor_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 10").bind(id).all();
       return json({ ok: true, falas: results, mentor: mf });
     }
