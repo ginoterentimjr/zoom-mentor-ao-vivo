@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.14.0";
+const VERSAO = "2.14.1";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -693,6 +693,7 @@ function precisaDoModeloPrincipal(msg) {
 function pareceDuvida(texto) {
   const t = String(texto || "").toLowerCase();
   if (/\?/.test(t)) return true;
+  if (/n[aã]o (est[aá]|ta|t[aá]|ficou) clar|n[aã]o entendi|n[aã]o compreendi|me explica|pode explicar|fiquei em d[uú]vida|me perdi/.test(t)) return true;
   return /\b(como|qual|quais|quando|onde|aonde|quem|quanto|quantos|quantas|por ?qu[eê]|o que|pode|poderia|podem|consigo|conseguem|tem como|existe|h[aá] (algum|alguma|como)|d[uú]vida|explica|explicar|gostaria|algu[eé]m sabe|sabe se|vai ter|vai ficar|v[aã]o ser|ser[aá] que|preciso|devo|link|grava[cç][aã]o|gravad[oa]|certificado|slides?|material|workbook)\b/.test(t);
 }
 

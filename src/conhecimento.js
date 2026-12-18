@@ -354,7 +354,8 @@ export async function buscar(env, colecao, consulta, { k = 8, limiteChars = 1600
 // Âncora do curso: instruções, resumos dos encontros e regras de prova (vai sempre ao modelo)
 // ---------------------------------------------------------------------------
 
-export const ANCORA_CURSO = /INSTRU[ÇC][ÕO]ES DO AGENTE|AULA ANTERIOR|Resumo da Sess|RESUMO COMPLETO|DETALHES DA TRANSCRI|TREINO DO MENTOR|\[ÂNCORA\]|\[ANCORA\]/i;
+// O material oficial da prova (o Guia do Scrum) também fica na âncora: é a fonte de autoridade do curso.
+export const ANCORA_CURSO = /INSTRU[ÇC][ÕO]ES DO AGENTE|AULA ANTERIOR|Resumo da Sess|RESUMO COMPLETO|DETALHES DA TRANSCRI|TREINO DO MENTOR|MATERIAL OFICIAL|\[ÂNCORA\]|\[ANCORA\]/i;
 
 export function ancoraDoTexto(texto, regra = ANCORA_CURSO) {
   return dividirSecoes(texto)

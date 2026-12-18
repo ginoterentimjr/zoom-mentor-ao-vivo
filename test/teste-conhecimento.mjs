@@ -37,7 +37,7 @@ Conhecido, conhecível e incognoscível. A pergunta-teste: se eu tivesse o dinhe
 ## PDCA e DCAP
 No DCAP a execução orienta o plano: Do, Check, Act, Plan.
 
-# MATERIAL OFICIAL: O Guia do Scrum 2020
+# Apostila: eventos do Scrum
 ## Sprint Review
 A Sprint Review dura no máximo quatro horas para uma Sprint de um mês. O Incremento é inspecionado pelos stakeholders.
 
@@ -76,7 +76,7 @@ assert.match(b2.texto, /incognoscível/);
 const anc = ancoraDoTexto(caderno);
 assert.match(anc, /INSTRUÇÕES DO AGENTE/);
 assert.match(anc, /AULA ANTERIOR/);
-assert.ok(!/Guia do Scrum/.test(anc));
+assert.ok(!/Apostila/.test(anc));
 
 // reindexar o mesmo texto não duplica nada; mudar uma seção só refaz essa seção
 const r2 = await indexarColecao(env, "curso:1", caderno, { ehAncora: (t) => ANCORA_CURSO.test(t) });
