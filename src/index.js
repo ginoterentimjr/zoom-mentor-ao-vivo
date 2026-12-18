@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.10.3";
+const VERSAO = "2.10.4";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -909,6 +909,14 @@ const ATALHOS = {
   amarrar: { rotulo: "Amarrar o tema", pedido: "Amarre o que foi visto nos últimos minutos em no máximo três ideias curtas, com palavras suas, e termine com a ideia que a turma não pode esquecer." },
 };
 
+// O professor só anunciou a pergunta ("tenho uma pergunta para você") e ainda não a fez.
+function anunciaPergunta(texto) {
+  const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  if (!/(tenho uma pergunta|tenho uma duvida|vou te perguntar|vou te fazer uma pergunta|quero te perguntar|quero te fazer uma pergunta|uma pergunta para (voce|te fazer)|me responde uma coisa|deixa eu te perguntar)/.test(t)) return false;
+  const depoisDoAnuncio = t.split(/pergunta|duvida|perguntar|coisa/).pop().replace(/(para (voce|te fazer|vc)|pra (voce|vc)|te fazer|agora|aqui|ok|tudo bem)/g, "").replace(/[^a-z\s]/g, " ").trim();
+  return depoisDoAnuncio.split(/\s+/).filter(Boolean).length < 4;
+}
+
 function blocosDaTranscricao(falas) {
   // Parte antiga em blocos fixos (fica em cache entre uma chamada e outra); parte recente à parte.
   const linha = (f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`;
@@ -939,14 +947,18 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     let depois = [];
     let ultimaChegada = Date.now();
     let qtd = 0;
-    while (!atalho && Date.now() - inicioEspera < 9000) {
+    // "Olá, mentor, tenho uma pergunta para você": espera a pergunta vir (até 20 s), em vez de responder ao anúncio.
+    const anunciou = anunciaPergunta(fala?.texto);
+    const limite = anunciou ? 20000 : 9000;
+    while (!atalho && Date.now() - inicioEspera < limite) {
       await new Promise((r) => setTimeout(r, 600));
       const { results } = await env.DB.prepare("SELECT id, texto FROM aula_falas WHERE sessao_id = ? AND id > ? AND autor IS ? ORDER BY id LIMIT 12").bind(sessaoId, falaId, fala?.autor ?? null).all();
       depois = results || [];
       if (depois.length !== qtd) { qtd = depois.length; ultimaChegada = Date.now(); }
       const palavras = [fala?.texto, ...depois.map((d) => d.texto)].join(" ").split(/\s+/).filter(Boolean).length;
       const silencio = Date.now() - ultimaChegada;
-      if (silencio > 1800 && (palavras >= 6 || Date.now() - inicioEspera > 5000)) break;
+      if (anunciou && !depois.length) continue; // ainda não veio a pergunta
+      if (silencio > (anunciou ? 2200 : 1800) && (palavras >= 6 || Date.now() - inicioEspera > 5000)) break;
     }
     const pergunta = atalho ? `atalho: ${atalho.rotulo}` : [fala?.texto, ...depois.map((d) => d.texto)].filter(Boolean).join(" ").replace(/\s+/g, " ");
     const mao = replica || atalho ? null : await env.DB.prepare("SELECT * FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' ORDER BY id DESC LIMIT 1").bind(sessaoId).first();
@@ -1966,4 +1978,4 @@ export default {
 export { json, erro, agora, horaBrasilia, recall, enviarNoChat, limparTexto, statusDoCodigo, sha256Hex, bytesParaBase64Url };
 
 // Exportado para os testes locais.
-export const _teste = { chamouDante, pareceDuvida, precisaDoModeloPrincipal, mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
+export const _teste = { anunciaPergunta, chamouDante, pareceDuvida, precisaDoModeloPrincipal, mensagemTrivial, lerDecisaoTolerante, verificarRecall, limparTexto, dividirMensagem, statusDoCodigo, linkZoomValido, criarToken, tokenValido };
