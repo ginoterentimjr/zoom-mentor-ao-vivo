@@ -816,9 +816,9 @@ async function atenderChamado(env, reuniaoId, falaId) {
     if (fala.origem === "chat") {
       if (!r.chat && r.voz) r.chat = r.voz;
       r.voz = "";
-    } else if (r.chat && !/https?:\/\//.test(r.chat)) {
+    } else if (r.chat && !/https?:\/\/|\.(pdf|docx?|xlsx?|pptx?|csv|md)\b/i.test(r.chat)) {
       if (!r.voz) r.voz = r.chat;
-      r.chat = ""; // no chat, só quando a resposta em voz precisa de um link
+      r.chat = ""; // no chat, só quando a resposta em voz precisa de um link ou de um arquivo
     }
     if (maoAtiva(reuniao) && r.usouAMao) await baixarMao(env, reuniaoId, r.voz ? "mao_atendida" : "mao_baixada");
     await env.DB.prepare("UPDATE dante_reunioes SET contribuiu_em = ? WHERE id = ?").bind(Date.now(), reuniaoId).run();
