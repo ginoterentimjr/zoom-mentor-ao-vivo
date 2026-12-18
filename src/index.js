@@ -1763,7 +1763,9 @@ async function gerarRelatorioAula(env, sessaoId, origem = "https://zoom-mentor-a
   const linhaMsg = (m) => `[${horaBrasilia(m.recebida_em)}] ${m.autor || "?"}${m.autor_anfitriao ? " (professor)" : ""}${m.destino && !/everyone/i.test(m.destino) ? " (privado)" : ""}: ${m.texto}` +
     (m.erro ? `  >> SEM RESPOSTA (falha: ${String(m.erro).slice(0, 60)})` : m.resposta ? `  >> mentor respondeu: ${String(m.resposta).slice(0, 160)}` : m.decisao ? `  >> mentor decidiu: ${m.decisao}` : "");
   const falaAula = (aula || []).map((f) => `${f.anfitriao ? "Professor" : f.autor || "?"}: ${f.texto}`).join("\n").slice(-60000);
-  const data = horaBrasilia(sessao.inicio || sessao.agendada_para || agora(), true);
+  const inicioAula = (irmas || []).filter((x) => ids.includes(x.id)).map((x) => x.inicio).filter(Boolean).sort()[0] || sessao.inicio || sessao.agendada_para || agora();
+  const data = horaBrasilia(inicioAula, true);
+  const dia = (data.match(/\d{2}\/\d{2}\/\d{4}/) || [data])[0];
   const dados = await chamarClaudeDante(env, {
     model: curso.modelo || MODELO_PADRAO,
     max_tokens: 4000,
@@ -1781,9 +1783,16 @@ async function gerarRelatorioAula(env, sessaoId, origem = "https://zoom-mentor-a
     }, required: ["resumo"] } }],
     tool_choice: { type: "auto" },
   });
-  const r = (dados?.content || []).find((b) => b.type === "tool_use")?.input || {};
+  let r = (dados?.content || []).find((b) => b.type === "tool_use")?.input || {};
+  // Alguns modelos devolvem as listas como texto JSON ou como objetos: normaliza.
+  const comoLista = (v) => {
+    if (typeof v === "string") { try { v = JSON.parse(v); } catch { v = v.split(/\n+/).map((x) => x.replace(/^[-*•]\s*/, "")).filter(Boolean); } }
+    return Array.isArray(v) ? v.map((x) => (typeof x === "string" ? x : Object.values(x || {}).join(": "))).filter(Boolean) : [];
+  };
+  for (const k of ["sem_resposta", "duvidas_recorrentes", "pedidos_de_ajuda", "retomar", "destaques"]) r[k] = comoLista(r[k]);
+  const bruto = Object.fromEntries(Object.entries((dados?.content || []).find((b) => b.type === "tool_use")?.input || {}).map(([k, v]) => [k, typeof v === "string" ? v.slice(0, 80) : Array.isArray(v) ? `lista(${v.length})` : typeof v]));
   const lista = (t, itens) => (itens?.length ? [`## ${t}`, "", ...itens.map((x) => `- ${limparTexto(x)}`), ""] : []);
-  const L = [`Assunto: Relatório da aula · ${curso.nome} · ${data.slice(0, 10)}`, "", "Gino,", "", `segue o relatório da aula de ${data}.`, ""];
+  const L = [`Assunto: Relatório da aula · ${curso.nome} · ${dia}`, "", "Gino,", "", `segue o relatório da aula de ${dia}.`, ""];
   if (r.resumo) L.push(`**Em uma frase:** ${limparTexto(r.resumo)}`, "");
   L.push(...lista("Perguntas que ficaram sem resposta", r.sem_resposta), ...lista("Dúvidas que se repetiram", r.duvidas_recorrentes), ...lista("Quem pediu ajuda", r.pedidos_de_ajuda), ...lista("Para retomar no próximo encontro", r.retomar), ...lista("Destaques", r.destaques));
   if (ajustes?.length) L.push("## Ajustes para o recado de abertura", "", "O mentor anotou estes pontos no privado durante a aula. Se quiser que ele os traga no começo da próxima aula, aprove no painel (curso, seção Ajustes):", "", ...ajustes.map((a) => `- ${a.texto}`), "");
@@ -1792,7 +1801,7 @@ async function gerarRelatorioAula(env, sessaoId, origem = "https://zoom-mentor-a
   const ok = await gravarNoDropbox(env, `/Gino Terentim/DANTE/Reunioes/Para enviar/${nome}`, L.join("\n"), "overwrite");
   await env.DB.prepare(`UPDATE sessoes SET relatorio_em = ? WHERE id IN (${marc})`).bind(agora(), ...ids).run();
   await registrarEvento(env, curso.id, sessaoId, "relatorio_aula", nome);
-  return { nome, texto: L.join("\n"), ok };
+  return { nome, texto: L.join("\n"), ok, bruto, parada: dados?.stop_reason };
 }
 
 async function rotinasMentor(env) {
