@@ -72,7 +72,7 @@ async function buscarFala(){
       return;
     }
     pensandoVoz = !!r.pensando && !r.atalho; // pedido por atalho: sem "Pensando na resposta" na tela
-    sinal = r.atalho ? "preparando" : null;
+    sinal = r.pensando ? "preparando" : null; // âmbar sempre que ele recebeu um chamado (voz ou atalho)
     maoLevantada = !!r.mao;
     document.getElementById("mao").classList.toggle("ver", maoLevantada && !falando && !r.fala);
     if (r.fala){

@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.10.4";
+const VERSAO = "2.10.5";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -909,6 +909,14 @@ const ATALHOS = {
   amarrar: { rotulo: "Amarrar o tema", pedido: "Amarre o que foi visto nos últimos minutos em no máximo três ideias curtas, com palavras suas, e termine com a ideia que a turma não pode esquecer." },
 };
 
+// Mantém o Worker vivo enquanto a fala é preparada: segura a requisição por até "ms" e, depois disso,
+// ainda conta com o waitUntil (30 s após a resposta). Sem isso, uma resposta lenta da IA era cortada no meio.
+async function manterVivo(ctx, promessa, ms) {
+  const p = Promise.resolve(promessa).catch(() => {});
+  ctx.waitUntil(p);
+  await Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
+}
+
 // O professor só anunciou a pergunta ("tenho uma pergunta para você") e ainda não a fez.
 function anunciaPergunta(texto) {
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
@@ -1119,8 +1127,9 @@ async function apiAtalho(request, env, ctx, url) {
   const ocupado = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND (status = 'pensando' AND criada_em > ? OR status = 'pronta' AND criada_em > ?)")
     .bind(sessao.id, new Date(Date.now() - 45000).toISOString(), new Date(Date.now() - 3 * 60000).toISOString()).first();
   if (ocupado?.n) return json({ ok: false, estado: "ocupado", mensagem: "O mentor já está preparando ou dando uma fala." });
-  ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, null, { comando }).catch(() => {}));
   await registrarEvento(env, sessao.curso_id, sessao.id, "atalho", ATALHOS[comando].rotulo);
+  // O toque segura a requisição enquanto a fala é preparada: o waitUntil sozinho só garante 30 s depois da resposta.
+  await manterVivo(ctx, atenderMentorPorVoz(env, sessao.id, null, { comando }), 25000);
   return json({ ok: true, estado: "preparando", comando: ATALHOS[comando].rotulo });
 }
 
@@ -1232,8 +1241,8 @@ async function webhookRecall(request, env, ctx) {
     if (ins.meta?.changes && ehProf && pedeParar(texto, "ment(?:or|ora)")) { ctx.waitUntil(pararMentor(env, sessao).catch(() => {})); return json({ ok: true }); }
     const profId = sessao.professor_participante || (d.participant?.is_host || /\bgino\b/i.test(d.participant?.name || "") ? String(d.participant?.id) : null);
     const ehProfessor = !!(d.participant?.is_host || (profId && String(d.participant?.id) === String(profId)) || /\bgino\b/i.test(d.participant?.name || ""));
-    if (ins.meta?.changes && chamouMentor(texto, comMao)) ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id).catch(() => {}));
-    else if (ins.meta?.changes && (await talvezReplica(env, sessao, texto, d.participant?.id, ehProfessor))) ctx.waitUntil(atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id, { replica: true }).catch(() => {}));
+    if (ins.meta?.changes && chamouMentor(texto, comMao)) await manterVivo(ctx, atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id), 20000);
+    else if (ins.meta?.changes && (await talvezReplica(env, sessao, texto, d.participant?.id, ehProfessor))) await manterVivo(ctx, atenderMentorPorVoz(env, sessao.id, ins.meta.last_row_id, { replica: true }), 20000);
     else if (ins.meta?.changes && curso.acompanhar_aula) ctx.waitUntil(Promise.all([talvezLevantarMaoDoRecado(env, sessao, curso), acompanharAula(env, sessao.id)]).catch(() => {}));
     return json({ ok: true });
   }
