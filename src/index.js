@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.15";
+const VERSAO = "2.7.16";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1526,7 +1526,9 @@ async function api(request, env, ctx, url) {
       for (const p of prontas) {
         const nome = primeiroNome(p.msg.autor);
         const curta = String(p.msg.texto || "").replace(/\s+/g, " ").trim().slice(0, 120);
-        const texto = `${nome ? nome + ", r" : "R"}espondendo à sua pergunta de antes ("${curta}"): ${p.resposta}`;
+        // A resposta do modelo já costuma começar pelo nome da pessoa: tira para não repetir.
+        const corpoResp = nome ? p.resposta.replace(new RegExp(`^\\s*${nome.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[,!:.-]\\s*`, "i"), "") : p.resposta;
+        const texto = `${nome ? nome + ", r" : "R"}espondendo à sua pergunta de antes ("${curta}"): ${corpoResp.charAt(0).toUpperCase()}${corpoResp.slice(1)}`;
         if (sessao.bot_id) await enviarNoChat(env, sessao.bot_id, "everyone", texto).catch(() => {});
         await env.DB.prepare("UPDATE mensagens SET resposta = ?, resposta_para = 'everyone', resposta_em = ? WHERE id = ?").bind(texto, agora(), p.msg.id).run();
         await new Promise((r) => setTimeout(r, 1500));
