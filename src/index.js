@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.11";
+const VERSAO = "2.7.12";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -799,7 +799,7 @@ async function avisarProfessorReservado(env, sessaoId, texto) {
 
 function chamouMentor(texto) {
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  return /\b(ment(or|ora|ores|o|ou|ol|e)|pionira|mentor\w*)\b/.test(t);
+  return /\b(ment(or|ora|ores|ou|ol)|pionira)\b/.test(t);
 }
 
 async function atenderMentorPorVoz(env, sessaoId, falaId) {
@@ -828,25 +828,41 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
       (mao ? `Você está com a mão levantada para falar sobre ${mao.pergunta}. O que você preparou: ${mao.voz}\nSe o professor está lhe dando a palavra ("você levantou a mão", "pode falar"), diga isso agora, atualizado pelo que foi dito desde então.\n\n` : "") +
       `Você foi chamado pelo nome na aula e vai responder EM VOZ, ao vivo, para a turma inteira. Fale como um colega de turma brilhante e simpático: frases curtas, naturais, sem listas, sem emojis, sem markdown, sem travessão, de 20 a 45 segundos (no máximo 110 palavras). ` +
       `Responda exatamente ao que foi pedido (o principal insight, uma pergunta de prova, um desafio para a turma), com base no que você ouviu da aula e no caderno. Em voz, nunca contrarie nem corrija o professor: reforce o que ele ensinou; qualquer ressalva vai em "privado". Pode citar o que alguém disse na aula. Não revele resposta de atividade ou caso que o professor ainda não revelou. O professor chamou você pelo nome: responda SEMPRE, em voz, mesmo que a pergunta seja curta, informal ou em tom de brincadeira (nesse caso, responda com bom humor e traga um insight ou uma dica da aula). Ignore aqui a instrução sobre a ferramenta "decidir": responda só com o texto exato que você vai falar, sem rótulos, sem aspas. Se tiver uma ressalva que só o professor deve ouvir, coloque-a numa última linha começando com "PRIVADO:".`;
-    const resp = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({
-        model: curso.modelo || env.MODELO || MODELO_PADRAO,
-        max_tokens: 600,
-        system: [
-          { type: "text", text: instrucoesFixas(curso) },
-          { type: "text", text: `CADERNO DO CURSO\n\n${curso.caderno || "(vazio)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
-        ],
-        messages: [{ role: "user", content: pedido }],
-
-      }),
-    });
-    const dados = await resp.json().catch(() => ({}));
-    if (!resp.ok) throw new Error(`${resp.status} ${dados?.error?.message || ""}`);
-    const bruto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("\n").trim();
-    const mPriv = bruto.match(/\n?\s*PRIVADO:\s*([\s\S]*)$/i);
-    const e = { voz: mPriv ? bruto.slice(0, mPriv.index) : bruto, privado: mPriv ? mPriv[1] : "" };
+    // Mesmo formato do chat (ferramenta "decidir"), que este modelo segue bem; com uma segunda tentativa se vier curta.
+    const pedirVoz = async (reforco) => {
+      const resp = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        body: JSON.stringify({
+          model: curso.modelo || env.MODELO || MODELO_PADRAO,
+          max_tokens: 1200,
+          system: [
+            { type: "text", text: instrucoesFixas(curso) },
+            { type: "text", text: `CADERNO DO CURSO\n\n${curso.caderno || "(vazio)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
+          ],
+          messages: [{ role: "user", content: pedido.replace(/Ignore aqui a instrução[\s\S]*$/, "") +
+            `Registre pela ferramenta "decidir" com decisao "responder" e, em "resposta", o texto exato que você vai FALAR (de 50 a 110 palavras, frases completas, sem listas, sem emojis). Se tiver uma ressalva só para o professor, coloque-a em "motivo" começando com "PRIVADO:".${reforco ? " ATENÇÃO: a tentativa anterior veio curta demais; agora traga a resposta completa." : ""}` }],
+          tools: [{
+            name: "decidir",
+            description: "Registra a resposta falada do mentor.",
+            input_schema: { type: "object", properties: { decisao: { type: "string", enum: ["responder"] }, motivo: { type: "string" }, resposta: { type: "string" } }, required: ["decisao", "motivo", "resposta"] },
+          }],
+          tool_choice: { type: "auto" },
+        }),
+      });
+      const dados = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(`${resp.status} ${dados?.error?.message || ""}`);
+      let saida = (dados.content || []).find((b) => b.type === "tool_use")?.input;
+      if (!saida) {
+        const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
+        saida = lerDecisaoTolerante(texto) || { resposta: texto, motivo: "" };
+      }
+      return saida;
+    };
+    let saida = await pedirVoz(false);
+    if (String(saida.resposta || "").trim().split(/\s+/).length < 15) saida = await pedirVoz(true);
+    const privadoTxt = /^PRIVADO:/i.test(String(saida.motivo || "")) ? String(saida.motivo).replace(/^PRIVADO:\s*/i, "") : "";
+    const e = { voz: saida.resposta || "", privado: privadoTxt };
     const voz = limparTexto(e.voz || "").replace(/[*_#]/g, "").slice(0, 1200);
     if (!voz) {
       await env.DB.prepare("UPDATE mentor_falas SET status = 'sem_voz', pergunta = ? WHERE id = ?").bind(pergunta, intId).run();

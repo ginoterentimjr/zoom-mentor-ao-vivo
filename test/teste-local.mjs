@@ -45,7 +45,7 @@ globalThis.fetch = async (url, op = {}) => {
   }
   if (String(url).includes("api.anthropic.com") && /CHAMADO EM VOZ/.test(JSON.stringify(JSON.parse(op.body).messages || []))) {
     globalThis.pedidoMentorVoz = JSON.parse(op.body);
-    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "text", text: "O principal insight para mim foi que o Scrum Master cuida da eficácia do time — e não das tarefas.\nPRIVADO: tudo certo por aqui." }], usage: {} }), { status: 200 });
+    return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "v1", name: "decidir", input: { decisao: "responder", motivo: "PRIVADO: tudo certo por aqui.", resposta: "O principal insight para mim foi que o Scrum Master cuida da eficácia do time — e não das tarefas. Ele serve ao time, à organização e ao Product Owner, e mede o seu sucesso pelo quanto o time melhora a cada Sprint." } }], usage: {} }), { status: 200 });
   }
   if (String(url).includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "intervir")) {
     globalThis.avaliacoesAula = (globalThis.avaliacoesAula || 0) + 1;
