@@ -812,6 +812,14 @@ async function atenderChamado(env, reuniaoId, falaId) {
   const intId = ins.meta?.last_row_id;
   try {
     const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta }, recentes || []);
+    // Responde pelo mesmo canal em que foi chamado: chat com chat, voz com voz.
+    if (fala.origem === "chat") {
+      if (!r.chat && r.voz) r.chat = r.voz;
+      r.voz = "";
+    } else if (r.chat && !/https?:\/\//.test(r.chat)) {
+      if (!r.voz) r.voz = r.chat;
+      r.chat = ""; // no chat, só quando a resposta em voz precisa de um link
+    }
     if (maoAtiva(reuniao) && r.usouAMao) await baixarMao(env, reuniaoId, r.voz ? "mao_atendida" : "mao_baixada");
     await env.DB.prepare("UPDATE dante_reunioes SET contribuiu_em = ? WHERE id = ?").bind(Date.now(), reuniaoId).run();
     await env.DB.prepare(
