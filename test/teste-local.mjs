@@ -384,6 +384,12 @@ assert.ok(chamadas.some((x) => x.url.endsWith(`/bot/bot-123/`)));
     assert.equal(globalThis.chamadasVoz, antesVoz, "sem nova chamada ao modelo");
     assert.equal(px.j.mao, null, "mão abaixada");
     globalThis.vozResposta = null;
+    // Endereço simples sem chave: só depois de liberar o computador
+    assert.equal((await req("/atalho/pare", { headers: { "cf-connecting-ip": "200.1.1.1" } })).status, 401, "computador não liberado");
+    await req(`/api/cursos/${cursoId}/atalhos_liberar`, { method: "POST", corpo: {}, headers: { "cf-connecting-ip": "200.1.1.9" } });
+    const simples = await req("/atalho/pare", { headers: { "cf-connecting-ip": "2804::1" } });
+    assert.equal(simples.j.estado, "parou", "primeiro toque após liberar registra o Stream Deck");
+    assert.equal((await req("/atalho/pare", { headers: { "cf-connecting-ip": "2804::1" } })).j.estado, "parou", "continua liberado");
   }
   await req(`/api/sessoes/${sidAula}/sair`, { method: "POST" });
   await req(`/api/cursos/${cursoId}`, { method: "PATCH", corpo: { acompanhar_aula: false } });

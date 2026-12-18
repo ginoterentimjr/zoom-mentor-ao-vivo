@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.11.2";
+const VERSAO = "2.12.0";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -125,6 +125,8 @@ const MIGRACOES = [
   "ALTER TABLE sessoes ADD COLUMN relatorio_em TEXT",
   "ALTER TABLE cursos ADD COLUMN token_atalho TEXT",
   "ALTER TABLE mentor_falas ADD COLUMN origem TEXT",
+  `CREATE TABLE IF NOT EXISTS atalho_aparelhos (ip TEXT PRIMARY KEY, criado_em TEXT NOT NULL)`,
+  `CREATE TABLE IF NOT EXISTS atalho_pareamento (id INTEGER PRIMARY KEY CHECK (id = 1), ate TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS mentor_ajustes (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
      curso_id INTEGER NOT NULL,
@@ -1115,7 +1117,9 @@ async function apiMentorAgente(request, env, url) {
 
 // /atalho/{cursoId}/{comando}?k=token — chamado pelo Stream Deck (pedido GET em segundo plano).
 async function apiAtalho(request, env, ctx, url) {
-  const [, , cursoTxt, comando] = url.pathname.split("/");
+  const partes = url.pathname.split("/").filter(Boolean);
+  if (partes.length === 2) return apiAtalhoSimples(request, env, ctx, partes[1]);
+  const [cursoTxt, comando] = partes.slice(1);
   const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(Number(cursoTxt)).first();
   if (!curso?.token_atalho || url.searchParams.get("k") !== curso.token_atalho) {
     // Endereço antigo (depois de "Trocar os endereços") ou de outro curso: fica anotado, sem a chave.
@@ -1151,6 +1155,42 @@ async function apiAtalho(request, env, ctx, url) {
   // O toque segura a requisição enquanto a fala é preparada: o waitUntil sozinho só garante 30 s depois da resposta.
   await manterVivo(ctx, atenderMentorPorVoz(env, sessao.id, null, { comando }), 25000);
   return json({ ok: true, estado: "preparando", comando: ATALHOS[comando].rotulo });
+}
+
+// Endereços simples (/atalho/insight), sem chave: só valem vindos de um computador liberado no painel.
+// Depois de "Liberar este computador", o primeiro toque em até 10 minutos registra o endereço de rede dele
+// (o Stream Deck pode sair por um endereço diferente do navegador).
+async function apiAtalhoSimples(request, env, ctx, comando) {
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  const cursoLog = (await env.DB.prepare("SELECT curso_id FROM sessoes ORDER BY id DESC LIMIT 1").first())?.curso_id ?? null;
+  let ok = !!(await env.DB.prepare("SELECT ip FROM atalho_aparelhos WHERE ip = ?").bind(ip).first());
+  if (!ok) {
+    const par = await env.DB.prepare("SELECT ate FROM atalho_pareamento WHERE id = 1").first();
+    if (par && par.ate > agora() && ip) {
+      await env.DB.prepare("INSERT OR IGNORE INTO atalho_aparelhos (ip, criado_em) VALUES (?, ?)").bind(ip, agora()).run();
+      await registrarEvento(env, cursoLog, null, "atalho_aparelho", "computador liberado para as teclas");
+      ok = true;
+    }
+  }
+  const rot = comando === "pare" ? "Parar" : ATALHOS[comando]?.rotulo || comando;
+  if (!ok) {
+    await registrarEvento(env, cursoLog, null, "atalho_recusado", `${rot}: computador não liberado`);
+    return erro("computador não liberado", 401);
+  }
+  const sessao = await env.DB.prepare("SELECT * FROM sessoes WHERE status = 'ao_vivo' ORDER BY id DESC LIMIT 1").first();
+  const curso = sessao ? await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(sessao.curso_id).first() : null;
+  if (!sessao || !curso) {
+    await registrarEvento(env, cursoLog, null, "atalho_teste", rot);
+    return json({ ok: false, estado: "sem_aula", comando: rot });
+  }
+  const fake = new URL(`https://x/atalho/${curso.id}/${comando}`);
+  fake.searchParams.set("k", curso.token_atalho || "");
+  if (!curso.token_atalho) {
+    curso.token_atalho = bytesParaBase64Url(crypto.getRandomValues(new Uint8Array(18)));
+    await env.DB.prepare("UPDATE cursos SET token_atalho = ? WHERE id = ?").bind(curso.token_atalho, curso.id).run();
+    fake.searchParams.set("k", curso.token_atalho);
+  }
+  return apiAtalho(request, env, ctx, fake);
 }
 
 async function processarMensagem(env, mensagemId) {
@@ -1444,6 +1484,13 @@ async function api(request, env, ctx, url) {
       return ok ? json({ ok: true, bytes: bytes.length, caminho: b.caminho }) : erro("Não consegui gravar no Dropbox.", 502);
     }
     // Endereços dos atalhos do Stream Deck (o token é criado aqui e só aparece no painel).
+    if (acao === "/atalhos_liberar" && metodo === "POST") {
+      const ip = request.headers.get("cf-connecting-ip") || "";
+      if (ip) await env.DB.prepare("INSERT OR IGNORE INTO atalho_aparelhos (ip, criado_em) VALUES (?, ?)").bind(ip, agora()).run();
+      await env.DB.prepare("INSERT OR REPLACE INTO atalho_pareamento (id, ate) VALUES (1, ?)").bind(new Date(Date.now() + 10 * 60000).toISOString()).run();
+      await registrarEvento(env, id, null, "atalho_liberado", "computador liberado; o primeiro toque nos próximos 10 minutos também libera o Stream Deck");
+      return json({ ok: true, simples: [...Object.keys(ATALHOS).filter((k) => !ATALHOS[k].mao), "pare", ...Object.keys(ATALHOS).filter((k) => ATALHOS[k].mao)].map((k) => `${url.origin}/atalho/${k}`) });
+    }
     if (acao === "/atalhos" && (metodo === "GET" || metodo === "POST")) {
       const b = metodo === "POST" ? await request.json().catch(() => ({})) : {};
       let token = curso.token_atalho;
