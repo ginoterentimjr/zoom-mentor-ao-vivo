@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox } from "./dante.js";
 
-const VERSAO = "2.7.12";
+const VERSAO = "2.7.13";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -814,10 +814,22 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
   const ins = await env.DB.prepare("INSERT INTO mentor_falas (sessao_id, curso_id, pergunta, status, criada_em) VALUES (?, ?, ?, 'pensando', ?)").bind(sessaoId, curso.id, fala?.texto || "", agora()).run();
   const intId = ins.meta.last_row_id;
   try {
-    // Espera a pessoa terminar a pergunta (a transcrição chega em pedaços).
-    await new Promise((r) => setTimeout(r, 1800));
-    const { results: depois } = await env.DB.prepare("SELECT texto FROM aula_falas WHERE sessao_id = ? AND id > ? AND autor IS ? ORDER BY id LIMIT 4").bind(sessaoId, falaId, fala?.autor ?? null).all();
-    const pergunta = [fala?.texto, ...(depois || []).map((d) => d.texto)].filter(Boolean).join(" ");
+    // Espera a pessoa terminar: o professor chama ("Ei, mentor") e faz a pergunta em seguida, às vezes com pausa.
+    // Junta as falas seguintes da mesma pessoa até 2,5 s de silêncio (no máximo 10 s).
+    const inicioEspera = Date.now();
+    let depois = [];
+    let ultimaChegada = Date.now();
+    let qtd = 0;
+    while (Date.now() - inicioEspera < 10000) {
+      await new Promise((r) => setTimeout(r, 700));
+      const { results } = await env.DB.prepare("SELECT id, texto FROM aula_falas WHERE sessao_id = ? AND id > ? AND autor IS ? ORDER BY id LIMIT 12").bind(sessaoId, falaId, fala?.autor ?? null).all();
+      depois = results || [];
+      if (depois.length !== qtd) { qtd = depois.length; ultimaChegada = Date.now(); }
+      const palavras = [fala?.texto, ...depois.map((d) => d.texto)].join(" ").split(/\s+/).filter(Boolean).length;
+      const silencio = Date.now() - ultimaChegada;
+      if (silencio > 2500 && (palavras >= 6 || Date.now() - inicioEspera > 6000)) break;
+    }
+    const pergunta = [fala?.texto, ...depois.map((d) => d.texto)].filter(Boolean).join(" ").replace(/\s+/g, " ");
     const { results: falas } = await env.DB.prepare("SELECT * FROM (SELECT * FROM aula_falas WHERE sessao_id = ? ORDER BY id DESC LIMIT 900) ORDER BY id").bind(sessaoId).all();
     const transcricao = (falas || []).map((f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`).join("\n").slice(-90000);
     const mao = await env.DB.prepare("SELECT * FROM mentor_falas WHERE sessao_id = ? AND status = 'mao' AND criada_em > ? ORDER BY id DESC LIMIT 1").bind(sessaoId, new Date(Date.now() - 8 * 60000).toISOString()).first();
@@ -860,7 +872,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId) {
       return saida;
     };
     let saida = await pedirVoz(false);
-    if (String(saida.resposta || "").trim().split(/\s+/).length < 15) saida = await pedirVoz(true);
+    if (String(saida.resposta || "").trim().split(/\s+/).length < 15 && Date.now() - inicioEspera < 17000) saida = await pedirVoz(true);
     const privadoTxt = /^PRIVADO:/i.test(String(saida.motivo || "")) ? String(saida.motivo).replace(/^PRIVADO:\s*/i, "") : "";
     const e = { voz: saida.resposta || "", privado: privadoTxt };
     const voz = limparTexto(e.voz || "").replace(/[*_#]/g, "").slice(0, 1200);
