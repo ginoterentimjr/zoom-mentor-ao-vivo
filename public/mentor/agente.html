@@ -55,8 +55,15 @@ let maoLevantada = false;
 let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
 // Sinal combinado com o professor (atalho do Stream Deck): o cristal do cajado fica âmbar enquanto
 // o mentor prepara a fala e verde, piscando, nos segundos antes de ele começar a falar.
-let sinal = null, preRoll = false;
-const ANTECEDENCIA = 2500;
+let sinal = null, preRoll = false, contagemInicio = 0;
+// Contagem antes de falar (voz e atalho): âmbar enquanto prepara; fala pronta → 3 amarelo, 2 laranja, 1 vermelho ("pare de falar").
+const ANTECEDENCIA = 3000;
+function corDoSinal(){
+  if (sinal !== "contagem") return { cor: "255,176,48", resto: 1, piscar: .5 + .3 * (Math.sin(performance.now() / 1000 * 2.6) * .5 + .5) };
+  const resto = Math.max(0, ANTECEDENCIA - (Date.now() - contagemInicio));
+  const cor = resto > 2000 ? "255,226,70" : resto > 1000 ? "255,128,30" : "235,45,45";
+  return { cor, resto: resto / ANTECEDENCIA, piscar: .8 + .2 * Math.abs(Math.sin(performance.now() / 1000 * 7)) };
+}
 const audio = document.getElementById("voz");
 function prepararAnalise(){} // o áudio toca direto, como no Dante (sem AudioContext, que pode ficar mudo)
 async function buscarFala(){
@@ -78,20 +85,18 @@ async function buscarFala(){
     if (r.fala){
       ultimaFala = r.fala.id;
       const src = `/api/mentor-agente/${CURSO}/audio/${r.fala.id}?t=${encodeURIComponent(TOKEN)}`;
-      if (r.fala.origem === "atalho"){
-        // Aviso verde: o áudio já vai carregando e a fala começa depois da antecedência combinada.
-        preRoll = true; sinal = "pronto";
-        audio.src = src; audio.load();
-        const id = r.fala.id, inicio = Date.now();
-        const esperar = () => {
-          if (!preRoll || ultimaFala !== id) return;
-          const pronto = audio.readyState >= 3 || Date.now() - inicio > 12000;
-          if (Date.now() - inicio < ANTECEDENCIA || !pronto){ setTimeout(esperar, 150); return; }
-          preRoll = false; sinal = null;
-          tocar(id, null);
-        };
-        setTimeout(esperar, 150);
-      } else tocar(r.fala.id, src);
+      // Contagem 3, 2, 1: o áudio já vai carregando; no vermelho o professor para de falar e o mentor começa.
+      preRoll = true; sinal = "contagem"; contagemInicio = Date.now();
+      audio.src = src; audio.load();
+      const id = r.fala.id, inicio = Date.now();
+      const esperar = () => {
+        if (!preRoll || ultimaFala !== id) return;
+        const pronto = audio.readyState >= 3 || Date.now() - inicio > 12000;
+        if (Date.now() - inicio < ANTECEDENCIA || !pronto){ setTimeout(esperar, 100); return; }
+        preRoll = false; sinal = null;
+        tocar(id, null);
+      };
+      setTimeout(esperar, 100);
     }
   } catch {}
 }
@@ -239,10 +244,8 @@ function quadro(agora){
   gc.addColorStop(0, `rgba(190,140,255,${pulso})`); gc.addColorStop(.5, `rgba(140,90,240,${pulso * .35})`); gc.addColorStop(1, "rgba(120,70,220,0)");
   x.fillStyle = gc; x.beginPath(); x.arc(CRISTAL.x, CRISTAL.y, 46, 0, 6.283); x.fill();
   if (sinal){
-    // âmbar: preparando; verde piscando: vai falar
-    const verde = sinal === "pronto";
-    const ps = verde ? .55 + .45 * Math.abs(Math.sin(t * 6.5)) : .45 + .3 * (Math.sin(t * 2.6) * .5 + .5);
-    const cor = verde ? "80,235,120" : "255,176,48";
+    // âmbar: preparando; amarelo, laranja, vermelho: contagem para ele falar
+    const { cor, piscar: ps } = corDoSinal();
     const gs = x.createRadialGradient(CRISTAL.x, CRISTAL.y, 1, CRISTAL.x, CRISTAL.y, 58);
     gs.addColorStop(0, `rgba(${cor},${ps})`); gs.addColorStop(.35, `rgba(${cor},${ps * .6})`); gs.addColorStop(1, `rgba(${cor},0)`);
     x.fillStyle = gs; x.beginPath(); x.arc(CRISTAL.x, CRISTAL.y, 58, 0, 6.283); x.fill();
@@ -254,14 +257,17 @@ function quadro(agora){
   x.globalCompositeOperation = "lighter";
   const ang = t * (falando ? 1.6 : sinal ? 1.4 : pensandoVoz ? 1.1 : .55);
   const forca = falando ? .5 + energia * 1.2 : sinal ? .9 : pensandoVoz ? .35 : .22;
-  // Sinal do atalho no anel inteiro: âmbar enquanto prepara, verde piscando antes de falar.
-  const corSinal = sinal === "pronto" ? "80,235,120" : "255,176,48";
+  // Sinal no anel inteiro: âmbar enquanto prepara; na contagem, a cor muda a cada segundo e o anel se esvazia como um relógio.
+  const { cor: corSinal, resto, piscar: pis } = corDoSinal();
   if (sinal){
-    const pis = sinal === "pronto" ? .55 + .45 * Math.abs(Math.sin(t * 6.5)) : .5 + .3 * (Math.sin(t * 2.6) * .5 + .5);
     x.globalCompositeOperation = "source-over";
-    x.shadowColor = `rgba(${corSinal},${pis})`; x.shadowBlur = 38;
-    x.strokeStyle = `rgba(${corSinal},${pis})`; x.lineWidth = 14; x.lineCap = "round";
-    x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, 0, 6.283); x.stroke();
+    if (sinal === "contagem"){
+      x.strokeStyle = `rgba(${corSinal},.22)`; x.lineWidth = 14;
+      x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, 0, 6.283); x.stroke();
+    }
+    x.shadowColor = `rgba(${corSinal},${pis})`; x.shadowBlur = 40;
+    x.strokeStyle = `rgba(${corSinal},${pis})`; x.lineWidth = 16; x.lineCap = "round";
+    x.beginPath(); x.arc(ANEL.x, ANEL.y, ANEL.r, -Math.PI / 2, -Math.PI / 2 + 6.283 * (sinal === "contagem" ? Math.max(.02, resto) : 1)); x.stroke();
     x.shadowBlur = 0;
     x.globalCompositeOperation = "lighter";
   }
