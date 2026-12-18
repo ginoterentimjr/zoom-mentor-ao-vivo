@@ -355,6 +355,9 @@ async function inicio() {
             <p class="ajuda">No Google Agenda: Configurações → sua agenda → Integrar agenda → <b>Endereço secreto no formato iCal</b>. Copie e cole aqui. Ele só dá leitura, e fica guardado no servidor.</p>
             <label class="rotulo">Endereço secreto (iCal)</label>
             <input class="campo" id="b-ics" type="password" placeholder="${c.agenda_configurada ? "Conectada. Cole outro endereço para trocar." : "https://calendar.google.com/calendar/ical/.../basic.ics"}">
+            <label class="rotulo" style="margin-top:14px">Agenda de convites do Dante (iCal)</label>
+            <p class="ajuda">A agenda da conta de e-mail do Dante. Quem convida o Dante para uma reunião faz o convite cair nela, e ele se agenda sozinho para entrar 1 minuto antes (Zoom, Meet ou Teams).</p>
+            <input class="campo" id="b-convites" type="password" placeholder="${c.convites_configurado ? "Conectada. Cole outro endereço para trocar." : "https://calendar.google.com/calendar/ical/.../basic.ics"}">
           </div>
           <div class="cartao">
             <div class="sobrancelha">03 · Acesso dos outros Dantes</div>
@@ -388,6 +391,7 @@ async function inicio() {
     $("#b-salvar").onclick = async () => {
       const corpo = { base: $("#b-base").value, base_arquivos: $("#b-arquivos").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value, proativo: $("#b-proativo").checked ? "sim" : "nao" };
       const ics = $("#b-ics").value.trim(); if (ics) corpo.agenda_ics = ics;
+      const conv = $("#b-convites").value.trim(); if (conv) corpo.convites_ics = conv;
       await chamar("/api/dante/config", { method: "PUT", body: JSON.stringify(corpo) }); toast("Salvo."); inicio();
     };
   }

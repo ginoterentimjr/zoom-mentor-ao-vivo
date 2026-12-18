@@ -125,12 +125,13 @@ async function lerConfig(env) {
     apresentacao: c.apresentacao || "",
     base_arquivos: c.base_arquivos ?? ARQUIVOS_PADRAO,
     agenda_ics: c.agenda_ics || "",
+    convites_ics: c.convites_ics || "",
     proativo: c.proativo === "nao" ? "nao" : "sim",
   };
 }
 
 async function gravarConfig(env, dados) {
-  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao", "base_arquivos", "agenda_ics", "proativo"];
+  const permitidas = ["base", "voz_id", "gino_nome", "nome_robo", "apresentacao", "base_arquivos", "agenda_ics", "convites_ics", "proativo"];
   for (const [k, v] of Object.entries(dados || {})) {
     if (!permitidas.includes(k)) continue;
     await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor")
@@ -1104,6 +1105,48 @@ function prazoDoEncaminhamento(e, dataReuniao) {
 export async function rotinasDante(env, origem = "https://zoom-mentor-ao-vivo.gino-bd3.workers.dev") {
   await cobrarEncaminhamentos(env, origem).catch(() => {});
   await prepararBriefings(env, origem).catch(() => {});
+  await atenderConvites(env, origem).catch(() => {});
+}
+
+// Convocar o Dante por e-mail: quem convida o endereço do Dante para uma reunião faz o convite cair na agenda dele.
+// A cada 5 minutos, o Dante lê essa agenda (endereço secreto iCal) e se agenda para entrar 1 minuto antes de cada
+// reunião com link do Zoom, do Meet ou do Teams. Cada convite é atendido uma vez só.
+async function atenderConvites(env, origem) {
+  const cfg = await lerConfig(env);
+  if (!cfg.convites_ics) return;
+  const r = await fetch(cfg.convites_ics.replace(/^webcal:/i, "https:"), { headers: { accept: "text/calendar" } });
+  if (!r.ok) return;
+  const agoraMs = Date.now();
+  const eventos = lerAgenda(await r.text(), { de: new Date(agoraMs - 30 * 60000), ate: new Date(agoraMs + 7 * 86400000) })
+    .filter((e) => e.link && plataformaDoLink(e.link) && Date.parse(e.fim || e.inicio) > agoraMs);
+  for (const e of eventos.slice(0, 20)) {
+    const chave = `${e.uid}|${e.inicio}`;
+    const ja = await env.DB.prepare("SELECT id FROM dante_reunioes WHERE agenda_chave = ?").bind(chave).first();
+    if (ja) continue;
+    await levarCompromisso(env, origem, { ...e, uid: e.uid }, "convite").catch(() => {});
+  }
+}
+
+async function levarCompromisso(env, origem, b, via = "agenda") {
+  const link = String(b.link || "").trim();
+  const chave = `${b.uid}|${b.inicio}`;
+  const inicio = Date.parse(b.inicio);
+  const entrarMs = inicio - 60000; // um minuto antes do horário
+  const entrarEm = entrarMs > Date.now() + 10 * 60000 ? new Date(entrarMs).toISOString() : null;
+  if (!entrarEm && Date.parse(b.fim || b.inicio) < Date.now()) throw new Error("Este compromisso já terminou.");
+  const dossie = [`Compromisso da ${via === "convite" ? "agenda de convites do Dante" : "agenda"}: ${b.titulo || ""}`, b.local ? `Local: ${b.local}` : "", b.descricao ? `Descrição do convite:\n${b.descricao}` : ""].filter(Boolean).join("\n\n");
+  const token = await novoToken();
+  const ins = await env.DB.prepare("INSERT INTO dante_reunioes (titulo, link, token, criada_em, dossie, agenda_chave) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(String(b.titulo || "Reunião").slice(0, 200), link, token, agora(), dossie.slice(0, 200000), chave)
+    .run();
+  const reuniao = await env.DB.prepare("SELECT * FROM dante_reunioes WHERE id = ?").bind(ins.meta.last_row_id).first();
+  try {
+    await colocarDante(env, origem, reuniao, entrarEm);
+  } catch (e) {
+    await env.DB.prepare("UPDATE dante_reunioes SET status = 'erro', erro = ? WHERE id = ?").bind(String(e.message).slice(0, 500), reuniao.id).run();
+    throw e;
+  }
+  return { id: reuniao.id, agendada: !!entrarEm };
 }
 
 async function cobrarEncaminhamentos(env, origem) {
@@ -1177,7 +1220,7 @@ export async function apiDante(request, env, ctx, url, origem) {
     const { results: aprendizados } = await env.DB.prepare("SELECT * FROM dante_aprendizados WHERE status != 'recusado' ORDER BY id DESC").all();
     return json({
       ok: true,
-      config: { ...cfg, agenda_ics: undefined, agenda_configurada: !!cfg.agenda_ics, base_tamanho: cfg.base.length },
+      config: { ...cfg, agenda_ics: undefined, agenda_configurada: !!cfg.agenda_ics, convites_ics: undefined, convites_configurado: !!cfg.convites_ics, base_tamanho: cfg.base.length },
       apresentacao_padrao: apresentacaoPadrao(cfg),
       chave_externa_em: (await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'chave_externa_em'").first())?.valor || null,
       sugestoes_pendentes: (await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_sugestoes WHERE status = 'proposta'").first())?.n || 0,
