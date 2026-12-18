@@ -414,7 +414,7 @@ async function gravarNoDropbox(env, caminho, texto, modo = "add") {
       "content-type": "application/octet-stream",
       "Dropbox-API-Arg": argDropbox(modo === "overwrite" ? { path: caminho, mode: "overwrite", mute: true } : { path: caminho, mode: "add", autorename: true, mute: true }),
     }),
-    body: new TextEncoder().encode(texto),
+    body: typeof texto === "string" ? new TextEncoder().encode(texto) : texto,
   });
   return r.ok;
 }

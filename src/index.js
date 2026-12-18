@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.9.2";
+const VERSAO = "2.9.3";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1335,6 +1335,23 @@ async function api(request, env, ctx, url) {
     const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(id).first();
     if (!curso) return erro("Curso não encontrado.", 404);
 
+    // Áudio de resumo da aula, com a voz do professor (ElevenLabs), gravado no Dropbox do curso.
+    if (acao === "/audio_resumo" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const texto = String(b.texto || "").trim();
+      if (!texto || !b.voz_id || !/^\/Gino Terentim\/Turmas ONLINE\/.+\.mp3$/.test(b.caminho || "")) return erro("Faltam o texto, a voz ou o caminho (.mp3 na pasta Turmas ONLINE).");
+      if (!env.ELEVENLABS_API_KEY) return erro("Sem a chave da ElevenLabs.");
+      const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(b.voz_id)}?output_format=mp3_44100_128`, {
+        method: "POST",
+        headers: { "xi-api-key": env.ELEVENLABS_API_KEY, "content-type": "application/json", accept: "audio/mpeg" },
+        body: JSON.stringify({ text: texto, model_id: b.modelo || "eleven_multilingual_v2", language_code: "pt", voice_settings: { stability: 0.6, similarity_boost: 0.85, style: 0, use_speaker_boost: true } }),
+      });
+      if (!r.ok) return erro(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 300)}`, 502);
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      const ok = await gravarNoDropbox(env, b.caminho, bytes, "overwrite");
+      await registrarEvento(env, id, null, "audio_resumo", `${b.caminho} (${bytes.length} bytes)`);
+      return ok ? json({ ok: true, bytes: bytes.length, caminho: b.caminho }) : erro("Não consegui gravar no Dropbox.", 502);
+    }
     if (acao === "/ajustes" && metodo === "GET") {
       const { results } = await env.DB.prepare("SELECT * FROM mentor_ajustes WHERE curso_id = ? AND status IN ('proposto','aprovado') ORDER BY id DESC LIMIT 60").bind(id).all();
       return json({ ok: true, ajustes: results || [], recado: curso.recado_abertura || "" });
