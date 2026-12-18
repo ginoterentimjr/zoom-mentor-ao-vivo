@@ -6,7 +6,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, webhookDante, apiDante, apiAgente, atua
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.11.1";
+const VERSAO = "2.11.2";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1117,7 +1117,11 @@ async function apiMentorAgente(request, env, url) {
 async function apiAtalho(request, env, ctx, url) {
   const [, , cursoTxt, comando] = url.pathname.split("/");
   const curso = await env.DB.prepare("SELECT * FROM cursos WHERE id = ?").bind(Number(cursoTxt)).first();
-  if (!curso?.token_atalho || url.searchParams.get("k") !== curso.token_atalho) return erro("não autorizado", 401);
+  if (!curso?.token_atalho || url.searchParams.get("k") !== curso.token_atalho) {
+    // Endereço antigo (depois de "Trocar os endereços") ou de outro curso: fica anotado, sem a chave.
+    if (curso) await registrarEvento(env, curso.id, null, "atalho_recusado", `${ATALHOS[comando]?.rotulo || comando}: endereço com chave antiga ou errada`);
+    return erro("não autorizado", 401);
+  }
   // As teclas são do professor: valem para o mentor que estiver numa reunião agora, de qualquer curso
   // (primeiro o curso dos endereços; se ele não estiver ao vivo, a reunião ao vivo mais recente).
   const sessao = (await env.DB.prepare("SELECT * FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(curso.id).first())
