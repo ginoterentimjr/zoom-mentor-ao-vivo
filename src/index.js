@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.17.6";
+const VERSAO = "2.17.7";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -896,6 +896,15 @@ async function momentoValeContribuicao(env, transcricao, feitas) {
   return !/^NADA/.test(t);
 }
 
+// Dois avisos falam do mesmo ponto quando dividem boa parte das palavras de conteúdo.
+function parecidos(a, b) {
+  const pal = (t) => new Set(String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().match(/[a-z0-9]{4,}/g) || []);
+  const A = pal(a), B = pal(b);
+  if (!A.size || !B.size) return false;
+  let comum = 0; for (const w of A) if (B.has(w)) comum++;
+  return comum / Math.min(A.size, B.size) >= 0.45;
+}
+
 async function acompanharAula(env, sessaoId) {
   const agoraMs = Date.now();
   const reserva = await env.DB.prepare(
@@ -917,7 +926,7 @@ async function acompanharAula(env, sessaoId) {
     "SELECT * FROM (SELECT * FROM mensagens WHERE sessao_id = ? ORDER BY id DESC LIMIT 15) ORDER BY id"
   ).bind(sessaoId).all().catch(() => ({ results: [] }));
   const { results: feitas } = await env.DB.prepare(
-    "SELECT detalhe, criado_em FROM eventos WHERE sessao_id = ? AND tipo = 'intervencao_aula' ORDER BY id"
+    "SELECT CASE WHEN tipo = 'mentor_reservado' THEN '(só para o professor, já enviado) ' || detalhe ELSE detalhe END AS detalhe, criado_em FROM eventos WHERE sessao_id = ? AND tipo IN ('intervencao_aula', 'mentor_reservado') ORDER BY id"
   ).bind(sessaoId).all().catch(() => ({ results: [] }));
   const transcricao = (falas || []).map((f) => `[${horaBrasilia(f.recebida_em)}] ${f.autor || "?"}${f.anfitriao ? " (professor)" : ""}: ${f.texto}`).join("\n");
   const maosUsadas = (await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status LIKE 'mao%' AND COALESCE(fixa, 0) = 0").bind(sessaoId).first())?.n || 0;
@@ -963,6 +972,12 @@ async function acompanharAula(env, sessaoId) {
   const e = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "intervir")?.input || {};
   const texto = limparTexto(e.texto || "").slice(0, 600);
   if (e.decisao === "reservado_professor" && texto) {
+    // Um mesmo alerta ao professor só uma vez por aula: se já avisou sobre o mesmo ponto, não repete.
+    const { results: anteriores } = await env.DB.prepare("SELECT detalhe FROM eventos WHERE sessao_id = ? AND tipo = 'mentor_reservado'").bind(sessaoId).all();
+    if ((anteriores || []).some((a) => parecidos(a.detalhe, texto))) {
+      await registrarEvento(env, curso.id, sessaoId, "reservado_repetido", texto.slice(0, 200));
+      return { decisao: "nada", repetido: true };
+    }
     const ok = await avisarProfessorReservado(env, sessaoId, texto);
     await registrarEvento(env, curso.id, sessaoId, "mentor_reservado", `${ok ? "" : "(não enviado: professor não identificado) "}${texto}`);
     return { decisao: "reservado_professor", texto };
