@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.17.3";
+const VERSAO = "2.17.4";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1209,6 +1209,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
         const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
         saida = lerDecisaoTolerante(texto) || { resposta: texto, motivo: "" };
       }
+      saida._blocos = (dados.content || []).map((b) => b.type === "tool_use" ? `tool:${b.name}` : `${b.type}:${String(b.text || "").length}`).join(",") + ` stop:${dados.stop_reason}`;
       return saida;
     };
     let saida = await pedirVoz(false);
@@ -1219,7 +1220,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     if (!podePerguntar && opcoes.comando !== "pergunta" && /\?\s*$/.test(voz)) voz = voz.replace(/\s*[^.!?]*\?\s*$/, "").trim() || voz;
     if (!voz) {
       await env.DB.prepare("UPDATE mentor_falas SET status = 'sem_voz', pergunta = ? WHERE id = ?").bind(pergunta, intId).run();
-      await registrarEvento(env, curso.id, sessaoId, "fala_vazia", `${pergunta.slice(0, 80)}: o modelo não devolveu texto (${String(saida?.motivo || "").slice(0, 200)})`);
+      await registrarEvento(env, curso.id, sessaoId, "fala_vazia", `${pergunta.slice(0, 80)}: o modelo não devolveu texto (${String(saida?.motivo || "").slice(0, 200)}) [${saida?._blocos || ""}]`);
       return;
     }
     if (atalho?.mao) {
