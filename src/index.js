@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.17.1";
+const VERSAO = "2.17.2";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -653,7 +653,7 @@ function sistemaMentor(curso, conh) {
 async function chamarMentor(env, curso, corpo, finais = ["decidir", "intervir"], maxBuscas = 2) {
   let dados;
   const uso = { entrada: 0, saida: 0, cacheLido: 0, cacheGravado: 0, buscas: 0 };
-  for (let volta = 0; volta < 3; volta++) {
+  for (let volta = 0; volta <= maxBuscas; volta++) {
     const resp = await fetch("https://api.anthropic.com/v1/messages", {
       method: "POST",
       headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
@@ -667,6 +667,9 @@ async function chamarMentor(env, curso, corpo, finais = ["decidir", "intervir"],
     const busca = blocos.filter((b) => b.type === "tool_use" && b.name === "buscar_caderno");
     const final = blocos.find((b) => b.type === "tool_use" && finais.includes(b.name));
     if (final || !busca.length || volta >= maxBuscas) break;
+    // Esgotou as buscas e o modelo ainda quer buscar: entrega os resultados e tira a busca das ferramentas,
+    // para a próxima volta ser obrigatoriamente a resposta (antes ele voltava vazio e o mentor ficava mudo).
+    const ultimaVolta = volta >= maxBuscas - 1;
     const resultados = [];
     for (const b of busca) {
       uso.buscas++;
@@ -675,6 +678,10 @@ async function chamarMentor(env, curso, corpo, finais = ["decidir", "intervir"],
     }
     for (const b of blocos.filter((x) => x.type === "tool_use" && x.name !== "buscar_caderno")) resultados.push({ type: "tool_result", tool_use_id: b.id, content: "ok" });
     corpo = { ...corpo, messages: [...corpo.messages, { role: "assistant", content: blocos }, { role: "user", content: resultados }] };
+    if (ultimaVolta) {
+      corpo.tools = (corpo.tools || []).filter((t) => t.name !== "buscar_caderno");
+      corpo.messages[corpo.messages.length - 1].content.push({ type: "text", text: `Sem mais buscas: responda agora pela ferramenta "${finais[0]}".` });
+    }
   }
   dados.uso = uso;
   return dados;
@@ -992,7 +999,8 @@ async function avisarProfessorReservado(env, sessaoId, texto) {
 function chamouMentor(texto, comMaoLevantada = false) {
   // Só fala quando chamado com saudação: "E, mentor", "Oi, mentor", "Ei, mentor", "E aí, mentor" (Gino, 17/12/2026).
   const t = String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-  if (/\b(e ai|e|ei|oi|ola|hei|ai)[\s,!.]+ment(or|ora)\b/.test(t)) return true;
+  if (/\b(e ai|e|ei|oi|ola|hei|ai|alo|ow|opa)[\s,!.]+ment(or|ora)\b/.test(t) || /(^|[\s,!.])[ôóÔ][\s,!.]+ment(or|ora)\b/i.test(String(texto || ""))) return true;
+  if (/\bment(or|ora)\b[\s,!.]+(voce|ce|tu)\s+(ta|esta|me)\b/.test(t) || /\bment(or|ora)\b[\s,!.]+me (ouve|escuta)/.test(t)) return true;
   // Com a mão levantada, também quando o professor dá a palavra.
   if (comMaoLevantada && /\bment(or|ora)\b/.test(t) && /(levantou a mao|pode falar|pode perguntar|sua vez|a palavra e sua|fala ai|tem a dizer|tem algo a dizer|quer falar|quer dizer|pode dizer|diga la|manda ver)/.test(t)) return true;
   return false;
@@ -1088,7 +1096,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     if (!pega.meta?.changes) return;
     intId = opcoes.linha;
   } else {
-    const recente = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status = 'pensando'").bind(sessaoId).first();
+    const recente = await env.DB.prepare("SELECT COUNT(*) AS n FROM mentor_falas WHERE sessao_id = ? AND status = 'pensando' AND criada_em > ?").bind(sessaoId, new Date(Date.now() - 45000).toISOString()).first();
     if (recente?.n) return; // já está pensando numa resposta
   }
   const fala = falaId ? await env.DB.prepare("SELECT * FROM aula_falas WHERE id = ?").bind(falaId).first() : null;
