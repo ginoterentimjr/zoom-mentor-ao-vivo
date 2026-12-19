@@ -51,7 +51,7 @@ const PELO = "#D2AE7C", PELO_ESCURO = "#B98F5E", TRACO = "#22140D";
 // Voz: quando o professor chama "mentor", o servidor prepara a fala e esta página toca o áudio na reunião.
 const prm = new URLSearchParams(location.search);
 const CURSO = prm.get("c"), TOKEN = prm.get("t");
-let maoLevantada = false;
+let maoLevantada = false, preparandoRotulo = null;
 let falando = false, pensandoVoz = false, ultimaFala = 0, energia = 0;
 // Sinal combinado com o professor (atalho do Stream Deck): o cristal do cajado fica âmbar enquanto
 // o mentor prepara a fala e verde, piscando, nos segundos antes de ele começar a falar.
@@ -94,6 +94,7 @@ async function buscarFala(){
     pensandoVoz = !!r.pensando && !r.atalho; // pedido por atalho: sem "Pensando na resposta" na tela
     sinal = r.pensando ? "preparando" : null; // âmbar sempre que ele recebeu um chamado (voz ou atalho)
     maoLevantada = !!r.mao;
+    preparandoRotulo = r.preparando || null;
     document.getElementById("mao").classList.toggle("ver", maoLevantada && !falando && !r.fala);
     if (r.fala){
       ultimaFala = r.fala.id;
@@ -349,11 +350,13 @@ function quadro(agora){
   desenharBraco(t);
 
     const el = document.getElementById("txt"), pt = document.getElementById("ponto");
-  const alvoTxt = falando ? "Falando" : pensandoVoz ? "Pensando na resposta" : maoLevantada ? "Pedindo a palavra" : null;
+  const prep = !falando && (preparandoRotulo || pensandoVoz);
+  const txtPrep = preparandoRotulo ? `Preparando: ${preparandoRotulo}` : "Preparando a resposta";
+  const alvoTxt = falando ? "Falando" : prep ? txtPrep : maoLevantada ? "Pedindo a palavra" : null;
   if (alvoTxt && el.textContent !== alvoTxt){ el.textContent = alvoTxt; el.style.opacity = 1; }
-  if (!alvoTxt && ["Falando", "Pensando na resposta", "Pedindo a palavra"].includes(el.textContent)) el.textContent = "Acompanhando a aula";
-  pt.style.background = falando ? "#E5662C" : pensandoVoz ? "#C9A24D" : "#6FBF73";
-  pt.style.boxShadow = `0 0 12px ${falando ? "#E5662C" : pensandoVoz ? "#C9A24D" : "#6FBF73"}`;
+  if (!alvoTxt && (["Falando", "Pedindo a palavra"].includes(el.textContent) || el.textContent.startsWith("Preparando"))) el.textContent = "Acompanhando a aula";
+  pt.style.background = falando ? "#E5662C" : prep ? "#FFB030" : "#6FBF73";
+  pt.style.boxShadow = `0 0 12px ${falando ? "#E5662C" : prep ? "#FFB030" : "#6FBF73"}`;
 
   requestAnimationFrame(quadro);
 }

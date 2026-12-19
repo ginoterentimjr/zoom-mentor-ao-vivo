@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.17.5";
+const VERSAO = "2.17.6";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1266,7 +1266,10 @@ async function apiMentorAgente(request, env, url) {
     const viva = await env.DB.prepare("SELECT parar_ate FROM sessoes WHERE curso_id = ? AND status = 'ao_vivo' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
     const pedido = await env.DB.prepare("SELECT id FROM mentor_falas WHERE curso_id = ? AND status = 'pensando' AND comando IS NOT NULL AND (gerando_em IS NULL OR gerando_em < ?) ORDER BY id LIMIT 1")
       .bind(cursoId, new Date(Date.now() - 8000).toISOString()).first();
-    return json({ ok: true, fala: it || null, gerar: pedido?.id || null, pensando: !!pensando?.n, atalho: pensando?.a ? "preparando" : null, mao: mao ? { tema: mao.pergunta } : null, parar_ate: viva?.parar_ate || 0 });
+    // Qual tecla está sendo preparada agora, para a tela mostrar "Preparando: Insight" assim que o toque chega.
+    const emPreparo = await env.DB.prepare("SELECT comando FROM mentor_falas WHERE curso_id = ? AND status = 'pensando' ORDER BY id DESC LIMIT 1").bind(cursoId).first();
+    const preparando = emPreparo ? (emPreparo.comando && ATALHOS[emPreparo.comando]?.rotulo) || "a resposta" : null;
+    return json({ ok: true, preparando, fala: it || null, gerar: pedido?.id || null, pensando: !!pensando?.n, atalho: pensando?.a ? "preparando" : null, mao: mao ? { tema: mao.pergunta } : null, parar_ate: viva?.parar_ate || 0 });
   }
   if (acao === "audio") {
     const it = await env.DB.prepare("SELECT voz FROM mentor_falas WHERE id = ? AND curso_id = ?").bind(Number(partes[4]), cursoId).first();
