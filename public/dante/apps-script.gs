@@ -1,8 +1,10 @@
 /**
  * Caixa e agenda do Dante · Apps Script da conta dante.ginoterentim@gmail.com
  *
- * Entrega ao sistema do Dante, a cada 5 minutos:
- *  - os e-mails novos da caixa (só os remetentes @ginoterentim.com entram na memória dele);
+ * Entrega ao sistema do Dante:
+ *  - os e-mails novos da caixa, na hora em que chegam (push do Gmail) e, por segurança, a cada 5 minutos;
+ *    o sistema lê cada e-mail, avisa o Gino no celular e responde conforme o nível de delegação do tema;
+ *  - as respostas que o Dante tem permissão (ou aprovação) para enviar, que este script envia pela conta do Dante;
  *  - os eventos dos próximos 7 dias da agenda (reuniões com link do Zoom, Meet ou Teams
  *    em que alguém da empresa participa: o Dante se agenda para entrar 1 minuto antes).
  *
@@ -11,43 +13,92 @@
  *  2. Configurações do projeto (engrenagem) › Propriedades do script › Adicionar:
  *       nome DANTE_CHAVE, valor = a chave gerada no painel do Dante (Base e voz › Caixa do Dante).
  *  3. Escolha a função "configurar" e clique em Executar. Autorize o acesso (Gmail e Agenda).
- * Pronto: o gatilho de 5 minutos fica criado. Para parar, apague o gatilho em "Acionadores".
+ *  4. Implantar › Nova implantação › App da Web (executar como: eu; acesso: qualquer pessoa).
+ *     Cole o endereço que termina em /exec no painel do Dante. Assim o sistema acorda o script na hora.
+ *  5. Push do Gmail (e-mail avisado em segundos): em Serviços (+), adicione "Gmail API";
+ *     em Propriedades do script, GMAIL_TOPICO = projects/SEU-PROJETO/topics/dante-gmail; rode "configurar" de novo.
+ * Para parar, apague os gatilhos em "Acionadores".
  */
-const URL_DANTE = 'https://zoom-mentor-ao-vivo.gino-bd3.workers.dev/api/dante/entrada';
+const URL_DANTE = 'https://zoom-mentor-ao-vivo.gino-bd3.workers.dev';
 const ROTULO_LIDO = 'Dante/entregue';
 
 function configurar() {
   ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('sincronizar').timeBased().everyMinutes(5).create();
+  ScriptApp.newTrigger('renovarPush').timeBased().everyDays(1).atHour(4).create();
+  renovarPush();
   sincronizar();
 }
 
-function sincronizar() {
-  const chave = PropertiesService.getScriptProperties().getProperty('DANTE_CHAVE');
-  if (!chave) throw new Error('Falta a propriedade do script DANTE_CHAVE (gere a chave no painel do Dante).');
-  entregarEmails_(chave);
-  entregarAgenda_(chave);
+// Chamado pelo sistema do Dante (push do Gmail ou resposta aprovada no celular).
+function doPost() {
+  return rodarAgora_();
+}
+function doGet() {
+  return rodarAgora_();
+}
+function rodarAgora_() {
+  const trava = LockService.getScriptLock();
+  if (!trava.tryLock(20000)) return ContentService.createTextOutput('ocupado');
+  try {
+    const chave = chave_();
+    entregarEmails_(chave);
+    processarRespostas_(chave);
+  } finally {
+    trava.releaseLock();
+  }
+  return ContentService.createTextOutput('ok');
 }
 
-function enviar_(chave, corpo) {
-  const r = UrlFetchApp.fetch(URL_DANTE, {
-    method: 'post',
-    contentType: 'application/json',
-    headers: { 'x-dante-chave': chave },
-    payload: JSON.stringify(corpo),
-    muteHttpExceptions: true,
-  });
+function sincronizar() {
+  const trava = LockService.getScriptLock();
+  if (!trava.tryLock(20000)) return;
+  try {
+    const chave = chave_();
+    entregarEmails_(chave);
+    processarRespostas_(chave);
+    entregarAgenda_(chave);
+  } finally {
+    trava.releaseLock();
+  }
+}
+
+// Pede ao Gmail que avise o tópico do Google Cloud a cada e-mail novo (vale 7 dias; renovado todo dia).
+function renovarPush() {
+  const topico = PropertiesService.getScriptProperties().getProperty('GMAIL_TOPICO');
+  if (!topico) return 'Sem GMAIL_TOPICO: o push do Gmail fica desligado (o script segue a cada 5 minutos).';
+  const r = Gmail.Users.watch({ topicName: topico, labelIds: ['INBOX'], labelFilterBehavior: 'include' }, 'me');
+  Logger.log('Push do Gmail ativo até ' + new Date(Number(r.expiration)).toISOString());
+  return r;
+}
+
+function chave_() {
+  const chave = PropertiesService.getScriptProperties().getProperty('DANTE_CHAVE');
+  if (!chave) throw new Error('Falta a propriedade do script DANTE_CHAVE (gere a chave no painel do Dante).');
+  return chave;
+}
+
+function chamar_(chave, caminho, metodo, corpo) {
+  const opcoes = { method: metodo, headers: { 'x-dante-chave': chave }, muteHttpExceptions: true };
+  if (corpo) { opcoes.contentType = 'application/json'; opcoes.payload = JSON.stringify(corpo); }
+  const r = UrlFetchApp.fetch(URL_DANTE + caminho, opcoes);
   if (r.getResponseCode() !== 200) throw new Error('Dante respondeu ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 200));
   return JSON.parse(r.getContentText());
 }
 
 function entregarEmails_(chave) {
+  const props = PropertiesService.getScriptProperties();
+  const ultimo = Number(props.getProperty('ULTIMO_ENVIO') || 0);
+  const desde = ultimo ? ultimo - 15 * 60 * 1000 : 0; // folga de 15 minutos; o sistema ignora repetidos
+  const eu = (Session.getActiveUser().getEmail() || 'dante.ginoterentim@gmail.com').toLowerCase();
+  const agora = Date.now();
   const rotulo = GmailApp.getUserLabelByName(ROTULO_LIDO) || GmailApp.createLabel(ROTULO_LIDO);
-  const conversas = GmailApp.search('in:inbox -label:"' + ROTULO_LIDO + '" newer_than:14d', 0, 15);
-  if (!conversas.length) return;
+  const conversas = GmailApp.search('in:inbox newer_than:2d', 0, 20);
   const itens = [];
   conversas.forEach(function (c) {
     c.getMessages().forEach(function (m) {
+      if (m.getDate().getTime() < desde) return;
+      if (String(m.getFrom()).toLowerCase().indexOf(eu) >= 0) return; // as respostas do próprio Dante
       itens.push({
         id: m.getId(),
         conversa: c.getId(),
@@ -60,8 +111,24 @@ function entregarEmails_(chave) {
       });
     });
   });
-  enviar_(chave, { tipo: 'email', itens: itens.slice(0, 60) });
+  if (itens.length) chamar_(chave, '/api/dante/entrada', 'post', { tipo: 'email', itens: itens.slice(0, 60) });
+  props.setProperty('ULTIMO_ENVIO', String(agora));
   conversas.forEach(function (c) { c.addLabel(rotulo); });
+}
+
+// Envia as respostas que o Dante pode mandar (pelo nível de delegação ou aprovadas pelo Gino no celular).
+function processarRespostas_(chave) {
+  const fila = chamar_(chave, '/api/dante/acoes', 'get').acoes || [];
+  fila.forEach(function (a) {
+    try {
+      const m = GmailApp.getMessageById(a.email_id);
+      if (a.tipo === 'rascunho') m.createDraftReply(a.texto);
+      else m.reply(a.texto);
+      chamar_(chave, '/api/dante/acoes/feito', 'post', { id: a.id, ok: true });
+    } catch (e) {
+      chamar_(chave, '/api/dante/acoes/feito', 'post', { id: a.id, ok: false, erro: String(e && e.message || e) });
+    }
+  });
 }
 
 function entregarAgenda_(chave) {
@@ -80,5 +147,5 @@ function entregarAgenda_(chave) {
       convidados: e.getGuestList(true).map(function (g) { return g.getEmail(); }),
     };
   });
-  if (itens.length) enviar_(chave, { tipo: 'agenda', itens: itens.slice(0, 60) });
+  if (itens.length) chamar_(chave, '/api/dante/entrada', 'post', { tipo: 'agenda', itens: itens.slice(0, 60) });
 }

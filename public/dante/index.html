@@ -362,11 +362,26 @@ async function inicio() {
           <div class="cartao">
             <div class="sobrancelha">02b · Caixa e agenda do Dante</div>
             <h2>O Dante lê os e-mails e a <em>agenda</em> dele</h2>
-            <p class="ajuda">Um Apps Script na conta <b>dante.ginoterentim@gmail.com</b> entrega a cada 5 minutos os e-mails novos e os convites da agenda. Só e-mails de @ginoterentim.com entram na memória que ele usa para responder; só reuniões com alguém da empresa colocam o Dante na sala.</p>
+            <p class="ajuda">Um Apps Script na conta <b>dante.ginoterentim@gmail.com</b> entrega os e-mails novos (na hora, com o push do Gmail; no máximo a cada 5 minutos) e os convites da agenda. Só e-mails de @ginoterentim.com entram na memória que ele usa para responder; só reuniões com alguém da empresa colocam o Dante na sala.</p>
             <div id="caixa-estado" class="ajuda">Carregando…</div>
             <div class="linha-acoes"><button class="btn btn-pequeno btn-tinta" id="cx-chave">Gerar a chave do Apps Script</button><button class="btn btn-pequeno" id="cx-script">Copiar o script</button><button class="btn btn-pequeno" id="cx-reindexar">Reindexar a memória</button></div>
             <div id="cx-chave-res"></div>
             <div id="cx-lista" style="margin-top:10px"></div>
+          </div>
+          <div class="cartao">
+            <div class="sobrancelha">02c · E-mails do Dante</div>
+            <h2>Aviso no celular e <em>autonomia</em> por tema</h2>
+            <p class="ajuda">Quando chega um e-mail, o Dante lê, registra a pendência no Dropbox e avisa você no celular (app <b>ntfy</b>) com o resumo, o que ele fez e o nível de autonomia que ele acha que já pode ter. Responde só a você e a quem é @ginoterentim.com, conforme o nível de cada tema (Tannenbaum e Schmidt): até 3 ele só avisa ou sugere; 4 e 5 ele deixa a resposta pronta e envia quando você tocar em <b>Enviar a resposta</b>; 6 e 7 ele responde sozinho e avisa. "Financeiro, contratos e pessoas" fica sempre no nível 1.</p>
+            <label class="rotulo">Canal de avisos no celular (ntfy)</label>
+            <div id="em-ntfy" class="ajuda">Carregando…</div>
+            <div class="linha-acoes"><button class="btn btn-pequeno btn-tinta" id="em-ntfy-criar">Criar o canal</button><button class="btn btn-pequeno" id="em-teste">Enviar aviso de teste</button></div>
+            <label class="rotulo" style="margin-top:14px">Endereço do Apps Script (App da Web, termina em /exec)</label>
+            <p class="ajuda">Com ele, o sistema acorda o script na hora: e-mail entregue assim que o Gmail avisa, e resposta aprovada enviada em segundos.</p>
+            <input class="campo" id="em-webapp" placeholder="https://script.google.com/macros/s/.../exec">
+            <label class="rotulo" style="margin-top:14px">Autonomia por tema</label>
+            <div id="em-temas"></div>
+            <div class="linha-acoes"><input class="campo" id="em-novo-tema" placeholder="Novo tema (opcional)" style="flex:1;margin:0"><span class="espaco"></span><button class="btn btn-tinta" id="em-salvar">Salvar</button></div>
+            <div id="em-acoes" style="margin-top:10px"></div>
           </div>
           <div class="cartao">
             <div class="sobrancelha">03 · Acesso dos outros Dantes</div>
@@ -401,7 +416,7 @@ async function inicio() {
       try {
         const cx = await chamar("/api/dante/caixa");
         $("#caixa-estado").innerHTML = `${cx.chave_configurada ? "Chave criada." : "<b>Falta gerar a chave.</b>"} ${cx.ultima_sincronizacao ? `Última entrega: ${fmtData(cx.ultima_sincronizacao)}.` : "O script ainda não entregou nada."} ${cx.emails.length} e-mails recebidos.`;
-        $("#cx-lista").innerHTML = cx.emails.slice(0, 12).map((e) => `<div class="item"><div class="t">${esc(e.assunto)}<small>${esc(e.de)} · ${fmtData(e.data)}${e.confiavel ? (e.indexado ? " · na memória" : " · indexando") : " · fora da memória (remetente externo)"}</small></div></div>`).join("");
+        $("#cx-lista").innerHTML = cx.emails.slice(0, 12).map((e) => `<div class="item"><div class="t">${esc(e.assunto)}<small>${esc(e.de)} · ${fmtData(e.data)}${e.confiavel ? (e.indexado ? " · na memória" : " · indexando") : " · fora da memória (remetente externo)"}${e.nivel ? ` · nível ${e.nivel}` : ""}${e.resumo ? `<br>${esc(e.resumo)}` : ""}${e.fiz ? ` <i>${esc(e.fiz)}</i>` : ""}</small></div></div>`).join("");
       } catch (err) { $("#caixa-estado").textContent = "Não consegui ler a caixa do Dante."; }
     })();
     $("#cx-chave").onclick = async () => {
@@ -411,6 +426,30 @@ async function inicio() {
       $("#cx-copiar-chave").onclick = async () => { await navigator.clipboard.writeText(r.chave); toast("Chave copiada."); };
     };
     $("#cx-script").onclick = async () => { const t = await (await fetch("/dante/apps-script.gs", { cache: "no-store" })).text(); await navigator.clipboard.writeText(t); toast("Script copiado. Cole em script.google.com, na conta do Dante."); };
+    let emCfg = null;
+    const desenharEmail = () => {
+      const c = emCfg;
+      $("#em-ntfy").innerHTML = c.ntfy_topico
+        ? `Canal criado. No celular, instale o app <b>ntfy</b>, toque em <b>+</b> e assine o canal <code style="font-size:15px;user-select:all">${esc(c.ntfy_topico)}</code> (servidor ntfy.sh). Trate o nome como senha: quem souber o nome lê os avisos.`
+        : "<b>Falta criar o canal.</b> Depois de criado, você assina o canal no app ntfy do celular.";
+      $("#em-ntfy-criar").textContent = c.ntfy_topico ? "Trocar o canal" : "Criar o canal";
+      $("#em-webapp").value = c.webapp_url || "";
+      $("#em-temas").innerHTML = c.temas.map((t, i) => `<div class="item" style="display:flex;gap:10px;align-items:center"><div class="t" style="flex:1">${esc(t.tema)}${t.teto ? "<small>sempre no nível 1</small>" : ""}</div><select class="campo" data-i="${i}" style="width:auto;margin:0;max-width:60%" ${t.teto ? "disabled" : ""}>${c.niveis.map((n, k) => `<option value="${k + 1}" ${Number(t.nivel) === k + 1 ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`).join("");
+      const rot = { aguardando: "aguardando sua aprovação", na_fila: "na fila de envio", enviada: "enviada", descartada: "descartada", erro: "erro" };
+      $("#em-acoes").innerHTML = c.acoes.length ? `<label class="rotulo">Respostas recentes</label>` + c.acoes.map((a) => `<div class="item"><div class="t">${esc(a.assunto || "(sem assunto)")}<small>para ${esc(a.para)} · ${rot[a.status] || a.status} · ${fmtData(a.feita_em || a.criada_em)}${a.erro ? " · " + esc(a.erro) : ""}</small></div></div>`).join("") : "";
+    };
+    (async () => { try { emCfg = await chamar("/api/dante/email/config"); desenharEmail(); } catch { $("#em-ntfy").textContent = "Não consegui ler a configuração de e-mails."; } })();
+    $("#em-ntfy-criar").onclick = async () => {
+      if (emCfg?.ntfy_topico && !confirm("Trocar o canal? Você vai precisar assinar o novo no celular.")) return;
+      const r = await chamar("/api/dante/email/ntfy", { method: "POST" }); emCfg.ntfy_topico = r.topico; desenharEmail(); toast("Canal criado. Assine no app ntfy.");
+    };
+    $("#em-teste").onclick = async () => { const r = await chamar("/api/dante/email/teste", { method: "POST" }); toast(r.ok ? `Aviso enviado.${r.apps_script ? " Apps Script respondeu." : ""}` : "Não consegui enviar o aviso: crie o canal primeiro."); };
+    $("#em-salvar").onclick = async () => {
+      const temas = emCfg.temas.map((t, i) => ({ tema: t.tema, nivel: Number($(`#em-temas select[data-i="${i}"]`).value) }));
+      const novo = $("#em-novo-tema").value.trim(); if (novo) temas.push({ tema: novo, nivel: 1 });
+      const r = await chamar("/api/dante/email/config", { method: "PUT", body: JSON.stringify({ temas, webapp_url: $("#em-webapp").value.trim() }) });
+      emCfg.temas = r.temas; $("#em-novo-tema").value = ""; desenharEmail(); toast("Autonomia salva.");
+    };
     $("#cx-reindexar").onclick = async () => { const r = await chamar("/api/dante/memoria/reindexar", { method: "POST" }); toast(`Memória em dia: ${r.atas} atas novas.`); };
     $("#b-salvar").onclick = async () => {
       const corpo = { base: $("#b-base").value, base_arquivos: $("#b-arquivos").value, voz_id: $("#b-voz").value.trim(), gino_nome: $("#b-gino").value.trim(), nome_robo: $("#b-nome").value.trim(), apresentacao: $("#b-apres").value, proativo: $("#b-proativo").checked ? "sim" : "nao" };

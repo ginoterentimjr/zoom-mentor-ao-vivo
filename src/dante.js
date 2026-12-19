@@ -42,6 +42,23 @@ export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva
      indexado INTEGER NOT NULL DEFAULT 0,
      recebido_em TEXT NOT NULL
    )`,
+  `ALTER TABLE dante_emails ADD COLUMN triagem TEXT`,
+  `ALTER TABLE dante_emails ADD COLUMN triado_em TEXT`,
+  `ALTER TABLE dante_emails ADD COLUMN nivel INTEGER`,
+  `CREATE TABLE IF NOT EXISTS dante_acoes (
+     id INTEGER PRIMARY KEY AUTOINCREMENT,
+     email_id TEXT,
+     conversa TEXT,
+     tipo TEXT NOT NULL,
+     para TEXT,
+     assunto TEXT,
+     texto TEXT NOT NULL,
+     status TEXT NOT NULL,
+     token_hash TEXT,
+     criada_em TEXT NOT NULL,
+     feita_em TEXT,
+     erro TEXT
+   )`,
 ];
 
 // Contribuição por iniciativa própria: a cada minuto de conversa, o Dante avalia se tem algo a acrescentar.
@@ -1436,8 +1453,37 @@ export async function apiDante(request, env, ctx, url, origem) {
     await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES ('entrada_hash', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor").bind(await sha256Hex(chave)).run();
     return json({ ok: true, chave });
   }
+  // E-mails: autonomia por tema, canal de avisos no celular (ntfy) e endereço do Apps Script.
+  if (caminho === "/api/dante/email/config" && metodo === "GET") {
+    const topico = await valorConfig(env, "ntfy_topico");
+    const { results: acoes } = await env.DB.prepare("SELECT id, para, assunto, status, criada_em, feita_em, erro FROM dante_acoes ORDER BY id DESC LIMIT 15").all();
+    return json({ ok: true, temas: await lerAutonomia(env), niveis: NIVEIS_DELEGACAO.filter(Boolean), ntfy_topico: topico, webapp_url: (await valorConfig(env, "webapp_url")) || "", acoes: acoes || [] });
+  }
+  if (caminho === "/api/dante/email/config" && metodo === "PUT") {
+    const b = await request.json().catch(() => ({}));
+    if (Array.isArray(b.temas)) {
+      const temas = b.temas.filter((x) => x && String(x.tema || "").trim()).slice(0, 20).map((x) => ({ tema: String(x.tema).trim().slice(0, 80), nivel: Math.max(1, Math.min(7, Number(x.nivel) || 1)) }));
+      await gravarValorConfig(env, "email_autonomia", JSON.stringify(temas));
+    }
+    if (typeof b.webapp_url === "string") {
+      const u = b.webapp_url.trim();
+      if (u && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u)) return erro("Endereço do Apps Script inválido: deve terminar em /exec.");
+      await gravarValorConfig(env, "webapp_url", u);
+    }
+    return json({ ok: true, temas: await lerAutonomia(env) });
+  }
+  if (caminho === "/api/dante/email/ntfy" && metodo === "POST") {
+    const topico = "dante-" + bytesParaBase64Url(crypto.getRandomValues(new Uint8Array(15))).replace(/[^A-Za-z0-9]/g, "").slice(0, 20).toLowerCase();
+    await gravarValorConfig(env, "ntfy_topico", topico);
+    return json({ ok: true, topico });
+  }
+  if (caminho === "/api/dante/email/teste" && metodo === "POST") {
+    const ok = await avisarNoCelular(env, { titulo: "✉️ Dante · aviso de teste", mensagem: "**Tudo certo.** Quando chegar um e-mail para o Dante, o aviso aparece aqui, com o resumo, o que ele fez e o botão de aprovar a resposta.", prioridade: 3, etiquetas: ["white_check_mark"] });
+    const app = await acordarAppsScript(env);
+    return json({ ok, apps_script: app });
+  }
   if (caminho === "/api/dante/caixa" && metodo === "GET") {
-    const { results } = await env.DB.prepare("SELECT id, de, assunto, data, confiavel, indexado, recebido_em, length(texto) AS tamanho FROM dante_emails ORDER BY data DESC LIMIT 60").all();
+    const { results } = await env.DB.prepare("SELECT id, de, assunto, data, confiavel, indexado, recebido_em, length(texto) AS tamanho, nivel, triado_em, json_extract(triagem, '$.resumo') AS resumo, json_extract(triagem, '$.fiz') AS fiz FROM dante_emails ORDER BY data DESC LIMIT 60").all();
     const ultima = (await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'entrada_ultima'").first())?.valor || null;
     const temChave = !!(await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = 'entrada_hash'").first());
     return json({ ok: true, emails: results || [], ultima_sincronizacao: ultima, chave_configurada: temChave });
@@ -1693,6 +1739,7 @@ export async function entradaDante(request, env, ctx, origem) {
   await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES ('entrada_ultima', ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor").bind(agora()).run();
   if (b.tipo === "email") {
     let novos = 0;
+    const triagens = [];
     for (const e of itens) {
       const id = String(e.id || "").slice(0, 200);
       if (!id) continue;
@@ -1702,13 +1749,16 @@ export async function entradaDante(request, env, ctx, origem) {
         .run();
       if (!ins.meta?.changes) continue;
       novos++;
+      // E-mail novo de outra pessoa, chegado agora: o Dante lê, avisa no celular e age conforme a delegação.
+      if (!EMAIL_DO_DANTE.test(String(e.de || "")) && Date.now() - Date.parse(e.data || 0) < JANELA_TRIAGEM_MS) triagens.push(id);
       if (conf) {
         const corpo = `De: ${e.de}\nPara: ${e.para || ""}\nData: ${horaBrasilia(e.data, true)}\nAssunto: ${e.assunto || ""}${(e.anexos || []).length ? `\nAnexos: ${e.anexos.join(", ")}` : ""}\n\n${String(e.texto || "").slice(0, 20000)}`;
         ctx.waitUntil(adicionarSecao(env, "dante:memoria", `E-mail de ${String(e.de || "").replace(/<.*>/, "").trim()} · ${e.assunto || "(sem assunto)"} (${horaBrasilia(e.data, true)})`, corpo, { origem: `email:${id}`, chave: `email:${id}` })
           .then(() => env.DB.prepare("UPDATE dante_emails SET indexado = 1 WHERE id = ?").bind(id).run()).catch(() => {}));
       }
     }
-    return json({ ok: true, recebidos: itens.length, novos });
+    if (triagens.length) ctx.waitUntil(Promise.all(triagens.slice(0, 8).map((id) => triarEmail(env, origem, id).catch(() => {}))));
+    return json({ ok: true, recebidos: itens.length, novos, triagens: triagens.length });
   }
   if (b.tipo === "agenda") {
     let levados = 0, ignorados = 0;
@@ -1725,4 +1775,332 @@ export async function entradaDante(request, env, ctx, origem) {
     return json({ ok: true, recebidos: itens.length, levados, ignorados });
   }
   return erro("Tipo desconhecido.");
+}
+
+// ---------------------------------------------------------------------------
+// E-mails do Dante: triagem na chegada, aviso no celular (ntfy), pendência no Dropbox
+// e resposta conforme o nível de delegação de cada assunto (Tannenbaum e Schmidt).
+// ---------------------------------------------------------------------------
+
+// O que o Dante faz em cada nível do continuum de Tannenbaum e Schmidt.
+export const NIVEIS_DELEGACAO = [
+  null,
+  "1 · Gino decide e comunica: o Dante só avisa",
+  "2 · Gino decide e explica: o Dante avisa e diz o que entendeu",
+  "3 · Gino ouve antes de decidir: o Dante sugere a resposta no aviso",
+  "4 · Gino propõe e ajusta: o Dante prepara a resposta e envia com a sua aprovação",
+  "5 · Gino decide a partir das sugestões: o Dante prepara a resposta e envia com a sua aprovação",
+  "6 · Gino define os limites: o Dante responde sozinho e avisa",
+  "7 · O Dante decide dentro dos limites da empresa: responde e avisa",
+];
+const TEMAS_PADRAO = [
+  { tema: "Agenda e reuniões", nivel: 1 },
+  { tema: "Materiais, arquivos e links", nivel: 1 },
+  { tema: "Alunos e turmas", nivel: 1 },
+  { tema: "Clientes e propostas", nivel: 1 },
+  { tema: "Pedidos internos da equipe", nivel: 1 },
+  { tema: "Financeiro, contratos e pessoas", nivel: 1, teto: 1 },
+  { tema: "Outros", nivel: 1 },
+];
+const ARQUIVO_PENDENCIAS = "/Gino Terentim/DANTE/Dante_Pendencias_de_Email.md";
+const EMAIL_DO_DANTE = /dante\.ginoterentim@gmail\.com/i;
+const JANELA_TRIAGEM_MS = 3 * 3600 * 1000; // só e-mails recentes viram aviso (a primeira entrega traz 2 dias)
+
+async function valorConfig(env, chave) {
+  return (await env.DB.prepare("SELECT valor FROM dante_config WHERE chave = ?").bind(chave).first())?.valor ?? null;
+}
+async function gravarValorConfig(env, chave, valor) {
+  await env.DB.prepare("INSERT INTO dante_config (chave, valor) VALUES (?, ?) ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor").bind(chave, valor).run();
+}
+
+export function nivelEfetivo(temas, tema, { interno, sensivel }) {
+  const t = temas.find((x) => x.tema === tema) || temas.find((x) => x.tema === "Outros") || { nivel: 1 };
+  let n = Math.max(1, Math.min(7, Number(t.nivel) || 1));
+  if (t.teto) n = Math.min(n, t.teto);
+  if (sensivel) n = 1;
+  if (!interno) n = Math.min(n, 3); // fora da empresa, o Dante no máximo sugere: quem responde é o Gino
+  return n;
+}
+
+async function lerAutonomia(env) {
+  try {
+    const salvo = JSON.parse((await valorConfig(env, "email_autonomia")) || "null");
+    if (Array.isArray(salvo) && salvo.length) {
+      // Garante os temas padrão (e os tetos), sem perder os níveis já escolhidos.
+      const lista = salvo.map((x) => ({ tema: String(x.tema).slice(0, 80), nivel: Math.max(1, Math.min(7, Number(x.nivel) || 1)) }));
+      for (const p of TEMAS_PADRAO) if (!lista.some((x) => x.tema === p.tema)) lista.push({ ...p });
+      return lista.map((x) => ({ ...x, teto: TEMAS_PADRAO.find((p) => p.tema === x.tema)?.teto }));
+    }
+  } catch {}
+  return TEMAS_PADRAO.map((x) => ({ ...x }));
+}
+
+// Base da empresa para a triagem (arquivos do Dropbox guardados por 30 minutos).
+async function baseParaEmail(env, cfg) {
+  const guardada = await valorConfig(env, "base_email_cache");
+  try {
+    const g = JSON.parse(guardada || "null");
+    if (g && Date.now() - g.em < 30 * 60000) return g.texto;
+  } catch {}
+  const viva = await baseViva(env, { id: 0, base_viva: null }, cfg).catch(() => null);
+  const texto = `${viva || ""}${cfg.base ? `\n\n### Notas do painel\n\n${cfg.base}` : ""}`.slice(0, 300000);
+  await gravarValorConfig(env, "base_email_cache", JSON.stringify({ em: Date.now(), texto }));
+  return texto;
+}
+
+const FERRAMENTA_TRIAGEM = {
+  name: "triar_email",
+  description: "Registra a leitura do e-mail pelo Dante: resumo, pedido, prazo, pendência, resposta proposta e nível de autonomia sugerido.",
+  input_schema: {
+    type: "object",
+    properties: {
+      importante: { type: "boolean", description: "true se pede ação, decisão ou resposta, ou traz prazo; false para avisos automáticos, propaganda e cópias informativas." },
+      tema: { type: "string", description: "Um dos temas da lista de autonomia." },
+      resumo: { type: "string", description: "Uma ou duas frases: quem escreveu e o que quer." },
+      pedido: { type: "string", description: "O que precisa ser feito, em uma frase; vazio se nada." },
+      prazo: { type: "string", description: "Prazo citado ou implícito, como texto; vazio se não houver." },
+      pendencia: { type: "string", description: "Linha para o registro de pendências (o quê, quem, prazo); vazio se nada fica pendente." },
+      resposta: { type: "string", description: "Texto completo da resposta que o Dante enviaria ao remetente, assinada 'Dante · Operações · Gino Terentim'; vazio se não cabe resposta." },
+      sensivel: { type: "boolean", description: "true se envolve dinheiro, contrato, salário, pessoas, acessos, dados pessoais ou material sigiloso." },
+      nivel_sugerido: { type: "integer", minimum: 1, maximum: 7, description: "Nível de delegação que o Dante acha adequado para esse tipo de e-mail, de 1 a 7." },
+      justificativa_nivel: { type: "string", description: "Uma frase: por que o Dante acha que pode (ou não) ter mais autonomia nesse tema." },
+    },
+    required: ["importante", "tema", "resumo", "pedido", "prazo", "pendencia", "resposta", "sensivel", "nivel_sugerido", "justificativa_nivel"],
+  },
+};
+
+async function pensarEmail(env, email, temas) {
+  const cfg = await lerConfig(env);
+  const base = await baseParaEmail(env, cfg).catch(() => cfg.base || "");
+  const interno = remetenteConfiavel(email.de);
+  const sistema = [
+    {
+      type: "text",
+      text:
+        `Você é o ${cfg.nome_robo}, colaborador de operações da empresa Gino Terentim (Rethinking Learning). Gino Terentim é o seu gestor. ` +
+        `Acabou de chegar um e-mail na sua caixa (dante.ginoterentim@gmail.com). Leia, entenda o que pedem e registre pela ferramenta "triar_email".\n\n` +
+        `Regras:\n- Português do Brasil, registro executivo e cordial, sem travessão.\n` +
+        `- Seus limites: você não gasta dinheiro, não contrata nem demite, não dá feedback a pessoas, não trata de questões trabalhistas, salários ou acessos, e nunca revela material sigiloso (finanças, contratos, valores de proposta, dados pessoais).\n` +
+        `- A resposta proposta só promete o que você pode cumprir; se depende do Gino, diga que vai levar o assunto a ele. Não invente fatos: use só o e-mail e a base da empresa.\n` +
+        `- ${interno ? "O remetente é da empresa (@ginoterentim.com)." : "O remetente é de fora da empresa: a resposta, se houver, é uma sugestão para o Gino; você não responde sozinho a pessoas de fora."}\n\n` +
+        `Níveis de delegação (Tannenbaum e Schmidt) e o que você faz em cada um:\n${NIVEIS_DELEGACAO.filter(Boolean).join("\n")}\n\n` +
+        `Temas e o nível que o Gino deu a cada um hoje:\n${temas.map((t) => `- ${t.tema}: nível ${t.nivel}${t.teto ? ` (máximo ${t.teto})` : ""}`).join("\n")}\n` +
+        `Em "nivel_sugerido", diga com franqueza o nível que você acha que já poderia ter nesse tipo de e-mail, considerando o risco de errar e o que você sabe da empresa.`,
+    },
+    { type: "text", text: `BASE DA EMPRESA\n\n${base || "(vazia)"}`, cache_control: { type: "ephemeral", ttl: "1h" } },
+  ];
+  const texto =
+    `Agora: ${horaBrasilia(new Date().toISOString(), true)} (horário de Brasília).\n\n` +
+    `De: ${email.de}\nPara: ${email.para || ""}\nData: ${horaBrasilia(email.data, true)}\nAssunto: ${email.assunto || "(sem assunto)"}` +
+    `${email.anexos && email.anexos !== "[]" ? `\nAnexos: ${email.anexos}` : ""}\n\n${String(email.texto || "").slice(0, 15000)}`;
+  const dados = await chamarClaude(env, {
+    model: MODELO_DANTE,
+    max_tokens: 2000,
+    system: sistema,
+    messages: [{ role: "user", content: texto }],
+    tools: [FERRAMENTA_TRIAGEM],
+    tool_choice: { type: "tool", name: "triar_email" },
+  });
+  const t = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "triar_email")?.input;
+  if (!t) throw new Error("O Dante não devolveu a triagem.");
+  return {
+    importante: !!t.importante,
+    tema: temas.some((x) => x.tema === t.tema) ? t.tema : "Outros",
+    resumo: limparTexto(t.resumo || ""),
+    pedido: limparTexto(t.pedido || ""),
+    prazo: limparTexto(t.prazo || ""),
+    pendencia: limparTexto(t.pendencia || ""),
+    resposta: String(t.resposta || "").replace(/\s*—\s*/g, ", ").trim(),
+    sensivel: !!t.sensivel,
+    nivel_sugerido: Math.max(1, Math.min(7, Number(t.nivel_sugerido) || 1)),
+    justificativa_nivel: limparTexto(t.justificativa_nivel || ""),
+    tokens: (dados.usage?.input_tokens || 0) + (dados.usage?.cache_read_input_tokens || 0) + (dados.usage?.cache_creation_input_tokens || 0) + (dados.usage?.output_tokens || 0),
+  };
+}
+
+// Aviso no celular pelo ntfy (o canal é um nome secreto gerado no painel).
+async function avisarNoCelular(env, { titulo, mensagem, prioridade = 3, etiquetas = [], acoes = [], clique = "" }) {
+  const topico = await valorConfig(env, "ntfy_topico");
+  if (!topico) return false;
+  const corpo = { topic: topico, title: titulo.slice(0, 250), message: mensagem.slice(0, 3800), priority: prioridade, tags: etiquetas, markdown: true };
+  if (acoes.length) corpo.actions = acoes.slice(0, 3);
+  if (clique) corpo.click = clique;
+  const r = await fetch("https://ntfy.sh/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(corpo) }).catch(() => null);
+  return !!r?.ok;
+}
+
+// Acrescenta uma linha ao arquivo de pendências no Dropbox, sem apagar o que outro Dante escreveu.
+async function registrarPendencia(env, linha) {
+  const tk = await acessoDropbox(env);
+  if (!tk) return false;
+  for (let tentativa = 0; tentativa < 3; tentativa++) {
+    let atual = "";
+    let rev = null;
+    const d = await fetch("https://content.dropboxapi.com/2/files/download", {
+      method: "POST",
+      headers: await cabecalhosDropbox(env, tk, { "Dropbox-API-Arg": argDropbox({ path: ARQUIVO_PENDENCIAS }) }),
+    });
+    if (d.ok) {
+      atual = await d.text();
+      rev = JSON.parse(d.headers.get("dropbox-api-result") || "{}").rev || null;
+    } else {
+      atual = "# Pendências vindas de e-mail\n\nRegistro automático do Dante: cada e-mail que deixa algo a fazer entra aqui. Quando resolver, marque [x].\n";
+    }
+    const novo = `${atual.replace(/\s*$/, "")}\n- [ ] ${linha}\n`;
+    const modo = rev ? { ".tag": "update", update: rev } : { ".tag": "add" };
+    const u = await fetch("https://content.dropboxapi.com/2/files/upload", {
+      method: "POST",
+      headers: await cabecalhosDropbox(env, tk, { "content-type": "application/octet-stream", "Dropbox-API-Arg": argDropbox({ path: ARQUIVO_PENDENCIAS, mode: modo, autorename: false, mute: true }) }),
+      body: new TextEncoder().encode(novo),
+    });
+    if (u.ok) return true;
+    if (u.status !== 409) return false; // 409: alguém gravou no meio; lê de novo e tenta outra vez
+  }
+  return false;
+}
+
+// Pede ao Apps Script do Dante que rode agora (entregar e-mails, enviar respostas da fila).
+async function acordarAppsScript(env) {
+  const urlApp = await valorConfig(env, "webapp_url");
+  if (!urlApp) return false;
+  const ultima = Number(await valorConfig(env, "webapp_acordado_em")) || 0;
+  if (Date.now() - ultima < 8000) return true; // já foi acordado há pouco
+  await gravarValorConfig(env, "webapp_acordado_em", String(Date.now()));
+  const r = await fetch(urlApp, { method: "POST", body: "sincronizar", redirect: "follow" }).catch(() => null);
+  return !!r?.ok;
+}
+
+function nomeDoRemetente(de) {
+  return String(de || "").replace(/<.*>/, "").replace(/"/g, "").trim() || String(de || "");
+}
+
+async function triarEmail(env, origem, id) {
+  const email = await env.DB.prepare("SELECT * FROM dante_emails WHERE id = ?").bind(id).first();
+  if (!email || email.triado_em) return;
+  await env.DB.prepare("UPDATE dante_emails SET triado_em = ? WHERE id = ? AND triado_em IS NULL").bind(agora(), id).run();
+  const temas = await lerAutonomia(env);
+  const interno = remetenteConfiavel(email.de);
+  let t;
+  try {
+    t = await pensarEmail(env, email, temas);
+  } catch (e) {
+    await env.DB.prepare("UPDATE dante_emails SET triagem = ? WHERE id = ?").bind(JSON.stringify({ erro: String(e.message || e).slice(0, 300) }), id).run();
+    await avisarNoCelular(env, { titulo: `E-mail de ${nomeDoRemetente(email.de)}`, mensagem: `**${email.assunto || "(sem assunto)"}**\n\nNão consegui ler este e-mail agora (${String(e.message || e).slice(0, 120)}). Ele está na caixa do Dante.`, etiquetas: ["warning"] });
+    return;
+  }
+  const nivel = nivelEfetivo(temas, t.tema, { interno, sensivel: t.sensivel });
+  const nivelTema = temas.find((x) => x.tema === t.tema)?.nivel || 1;
+  let fiz = "Só avisei você; a decisão é sua.";
+  const acoes = [];
+  if (t.resposta && interno && nivel >= 6) {
+    await env.DB.prepare("INSERT INTO dante_acoes (email_id, conversa, tipo, para, assunto, texto, status, criada_em) VALUES (?, ?, 'responder', ?, ?, ?, 'na_fila', ?)")
+      .bind(id, email.conversa, email.de, email.assunto, t.resposta, agora()).run();
+    fiz = "Respondi em seu nome, pelo nível de delegação deste tema.";
+  } else if (t.resposta && interno && nivel >= 4) {
+    const token = "a" + bytesParaBase64Url(crypto.getRandomValues(new Uint8Array(18)));
+    const ins = await env.DB.prepare("INSERT INTO dante_acoes (email_id, conversa, tipo, para, assunto, texto, status, token_hash, criada_em) VALUES (?, ?, 'responder', ?, ?, ?, 'aguardando', ?, ?)")
+      .bind(id, email.conversa, email.de, email.assunto, t.resposta, await sha256Hex(token), agora()).run();
+    const acaoId = ins.meta?.last_row_id;
+    const base = `${origem}/api/dante/acao?id=${acaoId}&k=${token}`;
+    acoes.push({ action: "http", label: "Enviar a resposta", url: `${base}&f=enviar`, method: "POST", clear: true });
+    acoes.push({ action: "view", label: "Ver e decidir", url: base });
+    acoes.push({ action: "http", label: "Descartar", url: `${base}&f=descartar`, method: "POST", clear: true });
+    fiz = "Deixei a resposta pronta: envio quando você aprovar.";
+  } else if (t.resposta && nivel >= 3) {
+    fiz = "Sugiro a resposta abaixo; quem responde é você.";
+  }
+  let registrada = false;
+  if (t.pendencia) {
+    registrada = await registrarPendencia(env, `${horaBrasilia(email.data, true)} · ${nomeDoRemetente(email.de)} · ${t.pendencia}${t.prazo ? ` (prazo: ${t.prazo})` : ""} · e-mail "${email.assunto || "(sem assunto)"}"`).catch(() => false);
+  }
+  const autonomia = t.nivel_sugerido > nivelTema && nivelEfetivo(temas.map((x) => (x.tema === t.tema ? { ...x, nivel: t.nivel_sugerido } : x)), t.tema, { interno, sensivel: t.sensivel }) > nivel
+    ? `Acho que já posso ter o nível ${t.nivel_sugerido} em "${t.tema}" (hoje é ${nivelTema}): ${t.justificativa_nivel}`
+    : `"${t.tema}" está no nível ${nivelTema}. ${t.justificativa_nivel}`;
+  const linhas = [
+    `**${email.assunto || "(sem assunto)"}**`,
+    t.resumo,
+    t.pedido ? `**Pedido:** ${t.pedido}` : "",
+    t.prazo ? `**Prazo:** ${t.prazo}` : "",
+    `**O que fiz:** ${fiz}${registrada ? " Registrei a pendência no Dropbox." : ""}`,
+    t.resposta && nivel >= 3 && nivel < 6 ? `**Resposta${nivel >= 4 ? " pronta" : " sugerida"}:**\n${t.resposta.slice(0, 1500)}` : "",
+    nivel >= 6 && t.resposta ? `**Respondi:**\n${t.resposta.slice(0, 1200)}` : "",
+    `**Autonomia:** ${autonomia}`,
+  ].filter(Boolean);
+  await avisarNoCelular(env, {
+    titulo: `✉️ ${nomeDoRemetente(email.de)}`,
+    mensagem: linhas.join("\n\n"),
+    prioridade: t.importante ? 4 : 2,
+    etiquetas: [t.importante ? "envelope" : "incoming_envelope"],
+    acoes,
+  });
+  await env.DB.prepare("UPDATE dante_emails SET triagem = ?, nivel = ? WHERE id = ?").bind(JSON.stringify({ ...t, fiz, registrada }), nivel, id).run();
+  if (nivel >= 6 && t.resposta && interno) await acordarAppsScript(env);
+}
+
+// Rotas sem a senha do painel: Apps Script (chave), aprovação pelo celular (token) e push do Gmail.
+export async function rotasEmailDante(request, env, ctx, url) {
+  const caminho = url.pathname;
+  const metodo = request.method;
+
+  // Push do Gmail (Google Cloud Pub/Sub): chegou e-mail. Só acorda o Apps Script, que entrega os e-mails.
+  if (caminho === "/api/dante/gmail-push" && metodo === "POST") {
+    ctx.waitUntil(acordarAppsScript(env).catch(() => {}));
+    return new Response(null, { status: 204 });
+  }
+
+  // Fila de respostas, lida e confirmada pelo Apps Script.
+  if (caminho === "/api/dante/acoes" || caminho === "/api/dante/acoes/feito") {
+    const chave = request.headers.get("x-dante-chave") || "";
+    const hash = await valorConfig(env, "entrada_hash");
+    if (!hash || !chave || (await sha256Hex(chave)) !== hash) return erro("Chave inválida.", 401);
+    if (caminho === "/api/dante/acoes" && metodo === "GET") {
+      const { results } = await env.DB.prepare("SELECT id, email_id, conversa, tipo, para, assunto, texto FROM dante_acoes WHERE status = 'na_fila' ORDER BY id LIMIT 20").all();
+      return json({ ok: true, acoes: results || [] });
+    }
+    if (caminho === "/api/dante/acoes/feito" && metodo === "POST") {
+      const b = await request.json().catch(() => ({}));
+      const acao = await env.DB.prepare("SELECT * FROM dante_acoes WHERE id = ?").bind(Number(b.id) || 0).first();
+      if (!acao) return erro("Ação não encontrada.", 404);
+      await env.DB.prepare("UPDATE dante_acoes SET status = ?, feita_em = ?, erro = ? WHERE id = ?").bind(b.ok ? "enviada" : "erro", agora(), b.ok ? null : String(b.erro || "").slice(0, 300), acao.id).run();
+      ctx.waitUntil(avisarNoCelular(env, {
+        titulo: b.ok ? `✅ Resposta enviada a ${nomeDoRemetente(acao.para)}` : `⚠️ Não consegui enviar a resposta`,
+        mensagem: b.ok ? `**${acao.assunto || "(sem assunto)"}**\n\n${String(acao.texto).slice(0, 600)}` : `**${acao.assunto || ""}**\n\n${String(b.erro || "").slice(0, 300)}`,
+        prioridade: b.ok ? 2 : 4,
+        etiquetas: [b.ok ? "white_check_mark" : "warning"],
+      }));
+      return json({ ok: true });
+    }
+    return erro("Método não permitido.", 405);
+  }
+
+  // Aprovação pelo celular: o botão do aviso manda POST; abrir o link mostra a resposta com os botões.
+  if (caminho === "/api/dante/acao") {
+    const id = Number(url.searchParams.get("id")) || 0;
+    const token = url.searchParams.get("k") || "";
+    const acao = id ? await env.DB.prepare("SELECT * FROM dante_acoes WHERE id = ?").bind(id).first() : null;
+    if (!acao || !acao.token_hash || !token || (await sha256Hex(token)) !== acao.token_hash) return erro("Link inválido.", 401);
+    const f = url.searchParams.get("f");
+    if (metodo === "POST" && (f === "enviar" || f === "descartar")) {
+      if (acao.status === "aguardando") {
+        await env.DB.prepare("UPDATE dante_acoes SET status = ? WHERE id = ? AND status = 'aguardando'").bind(f === "enviar" ? "na_fila" : "descartada", id).run();
+        if (f === "enviar") ctx.waitUntil(acordarAppsScript(env).catch(() => {}));
+      }
+      const final = f === "enviar" ? "Resposta aprovada: o Dante envia em instantes." : "Resposta descartada.";
+      if ((request.headers.get("accept") || "").includes("text/html") || url.searchParams.get("pagina")) return paginaAcao(acao, final, token);
+      return json({ ok: true, mensagem: final });
+    }
+    return paginaAcao(acao, acao.status === "aguardando" ? "" : acao.status === "descartada" ? "Esta resposta foi descartada." : "Esta resposta já foi aprovada.", token);
+  }
+  return null;
+}
+
+function paginaAcao(acao, aviso, token) {
+  const esc = (s) => String(s || "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Resposta do Dante</title>
+<style>body{font-family:-apple-system,Segoe UI,sans-serif;background:#F6F2EC;color:#2A211C;margin:0;padding:22px;max-width:640px}h1{font-size:20px}h1 em{color:#E5662C;font-style:normal}.c{background:#FAF7F1;border:1px solid #E2D9CD;border-radius:14px;padding:16px;white-space:pre-wrap;line-height:1.5}.m{color:#8D8377;font-size:14px}.b{display:flex;gap:10px;margin-top:16px}button{flex:1;border:0;border-radius:999px;padding:14px;font-size:16px;font-weight:600}.e{background:#E5662C;color:#fff}.d{background:#E2D9CD;color:#2A211C}.a{background:#FDF1EA;border-radius:12px;padding:12px;margin:12px 0}</style></head><body>
+<h1>Resposta do Dante <em>para aprovar</em></h1><p class="m">Para ${esc(acao.para)}<br>Assunto: ${esc(acao.assunto)}</p>
+${aviso ? `<div class="a">${esc(aviso)}</div>` : ""}<div class="c">${esc(acao.texto)}</div>
+${acao.status === "aguardando" && !aviso ? `<form method="post" class="b"><button class="e" formaction="?id=${acao.id}&k=${encodeURIComponent(token)}&f=enviar&pagina=1">Enviar</button><button class="d" formaction="?id=${acao.id}&k=${encodeURIComponent(token)}&f=descartar&pagina=1">Descartar</button></form>` : ""}
+</body></html>`;
+  return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
 }

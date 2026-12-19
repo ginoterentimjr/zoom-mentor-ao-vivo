@@ -643,3 +643,76 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   assert.equal(aSosComGino(comNotetaker, { id: 1, name: "Gino Terentim" }, cfg), true);
   console.log("Dante a sós ok");
 }
+
+// E-mails do Dante: triagem, aviso no celular, autonomia por tema, aprovação e envio pelo Apps Script.
+{
+  const anterior = globalThis.fetch;
+  const avisos = [];
+  let acordou = 0;
+  let triagemSim = { importante: true, tema: "Materiais, arquivos e links", resumo: "A Thais pede o link dos slides do Encontro 4.", pedido: "Mandar o link dos slides", prazo: "hoje", pendencia: "Enviar o link dos slides do Encontro 4 à Thais", resposta: "Oi, Thais. Segue o link dos slides. Dante · Operações · Gino Terentim", sensivel: false, nivel_sugerido: 5, justificativa_nivel: "É material já publicado." };
+  globalThis.fetch = async (url, op = {}) => {
+    const u = String(url);
+    if (u === "https://ntfy.sh/") { avisos.push(JSON.parse(op.body)); return new Response("{}", { status: 200 }); }
+    if (u.startsWith("https://script.google.com/")) { acordou++; return new Response("ok", { status: 200 }); }
+    if (u.includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "triar_email"))
+      return new Response(JSON.stringify({ model: "claude-sonnet-5-5", content: [{ type: "tool_use", id: "e1", name: "triar_email", input: triagemSim }], usage: { input_tokens: 100, output_tokens: 50 } }), { status: 200 });
+    return anterior(url, op);
+  };
+  let r = await req("/api/dante/chave_entrada", { method: "POST" });
+  const chaveScript = r.j.chave;
+  r = await req("/api/dante/email/ntfy", { method: "POST" });
+  assert.match(r.j.topico, /^dante-[a-z0-9]{8,}$/);
+  r = await req("/api/dante/email/config", { method: "PUT", corpo: { webapp_url: "https://script.google.com/macros/s/AKfy_teste-1/exec", temas: [{ tema: "Materiais, arquivos e links", nivel: 4 }, { tema: "Financeiro, contratos e pessoas", nivel: 7 }] } });
+  assert.equal(r.j.temas.find((t) => t.tema === "Financeiro, contratos e pessoas").teto, 1, "financeiro tem teto 1");
+  const entregar = (itens) => worker.fetch(new Request(base + "/api/dante/entrada", { method: "POST", body: JSON.stringify({ tipo: "email", itens }), headers: { "x-dante-chave": chaveScript, "content-type": "application/json" } }), env, ctx);
+  const agoraIso = new Date().toISOString();
+  // Nível 4, remetente da empresa: resposta pronta, com botão de aprovar.
+  await entregar([{ id: "m1", conversa: "c1", de: "Thais Massini <thais@ginoterentim.com>", para: "dante.ginoterentim@gmail.com", assunto: "Slides do Encontro 4", data: agoraIso, texto: "Dante, me manda o link dos slides?" }]);
+  await Promise.all(pendentes.splice(0));
+  assert.equal(avisos.length, 1, "um aviso no celular");
+  assert.match(avisos[0].message, /Deixei a resposta pronta/);
+  assert.match(avisos[0].message, /nível 5/, "diz a autonomia que acha que pode ter");
+  const botao = avisos[0].actions.find((a) => a.label === "Enviar a resposta");
+  assert.ok(botao, "botão de aprovar");
+  r = await req("/api/dante/acoes", { headers: { "x-dante-chave": chaveScript } });
+  assert.equal(r.j.acoes.length, 0, "nada na fila antes da aprovação");
+  const aprov = new URL(botao.url);
+  r = await req(aprov.pathname + aprov.search, { method: "POST", headers: { accept: "application/json" } });
+  assert.equal(r.j.ok, true);
+  r = await req(aprov.pathname + aprov.search.replace(/k=[^&]+/, "k=errado"), { method: "POST" });
+  assert.equal(r.status, 401, "token errado não aprova");
+  await Promise.all(pendentes.splice(0));
+  assert.ok(acordou >= 1, "aprovação acorda o Apps Script");
+  r = await req("/api/dante/acoes", { headers: { "x-dante-chave": chaveScript } });
+  assert.equal(r.j.acoes.length, 1);
+  assert.equal(r.j.acoes[0].email_id, "m1");
+  r = await req("/api/dante/acoes/feito", { method: "POST", corpo: { id: r.j.acoes[0].id, ok: true }, headers: { "x-dante-chave": chaveScript } });
+  await Promise.all(pendentes.splice(0));
+  assert.match(avisos.at(-1).title, /Resposta enviada/);
+  // Remetente de fora: no máximo sugere, nunca responde.
+  avisos.length = 0;
+  await entregar([{ id: "m2", conversa: "c2", de: "Cliente <alguem@cliente.com.br>", assunto: "Proposta", data: agoraIso, texto: "Podem mandar a proposta?" }]);
+  await Promise.all(pendentes.splice(0));
+  assert.match(avisos[0].message, /Sugiro a resposta/);
+  assert.equal((avisos[0].actions || []).length, 0, "sem botão de envio para gente de fora");
+  // Assunto sensível: sempre nível 1, mesmo com o tema em 7.
+  avisos.length = 0;
+  triagemSim = { ...triagemSim, tema: "Financeiro, contratos e pessoas", sensivel: true };
+  await entregar([{ id: "m3", conversa: "c3", de: "Gino <gino@ginoterentim.com>", assunto: "Nota fiscal", data: agoraIso, texto: "Dante, paga a nota?" }]);
+  await Promise.all(pendentes.splice(0));
+  assert.match(avisos[0].message, /Só avisei você/);
+  // E-mail antigo (primeira entrega) e o do próprio Dante não viram aviso.
+  avisos.length = 0;
+  await entregar([{ id: "m4", de: "thais@ginoterentim.com", assunto: "Antigo", data: new Date(Date.now() - 86400000).toISOString(), texto: "x" }, { id: "m5", de: "dante.ginoterentim@gmail.com", assunto: "Re: Slides", data: agoraIso, texto: "y" }]);
+  await Promise.all(pendentes.splice(0));
+  assert.equal(avisos.length, 0);
+  // Push do Gmail: só acorda o Apps Script.
+  const antes = acordou;
+  await env.DB.prepare("UPDATE dante_config SET valor = '0' WHERE chave = 'webapp_acordado_em'").run();
+  r = await req("/api/dante/gmail-push", { method: "POST", corpo: { message: { data: "e30=" } } });
+  assert.equal(r.status, 204);
+  await Promise.all(pendentes.splice(0));
+  assert.equal(acordou, antes + 1);
+  globalThis.fetch = anterior;
+  console.log("E-mails do Dante ok (aviso, autonomia, aprovação, fila e push)");
+}
