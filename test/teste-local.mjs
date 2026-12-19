@@ -627,3 +627,19 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   ok(sg.j.sugestoes.some((x) => x.status === "aprovada"), "sugestão do Gino entra aprovada");
   console.log("Dante ok (com mão levantada, arquivo, busca e API).");
 }
+
+// Reunião a sós com o Gino: tudo o que ele diz é com o Dante.
+{
+  const { aSosComGino } = await import("../src/dante.js");
+  const cfg = { nome_robo: "Dante", gino_nome: "Gino" };
+  const so = { presentes: JSON.stringify({ "1": "Gino Terentim", "2": "Dante" }) };
+  assert.equal(aSosComGino(so, { id: 1, name: "Gino Terentim" }, cfg), true);
+  const tres = { presentes: JSON.stringify({ "1": "Gino Terentim", "2": "Dante", "3": "Thais Massini" }) };
+  assert.equal(aSosComGino(tres, { id: 1, name: "Gino Terentim" }, cfg), false);
+  const outro = { presentes: JSON.stringify({ "3": "Thais Massini", "2": "Dante" }) };
+  assert.equal(aSosComGino(outro, { id: 3, name: "Thais Massini" }, cfg), false);
+  assert.equal(aSosComGino({ presentes: null }, { id: 1, name: "Gino Terentim" }, cfg), false);
+  const comNotetaker = { presentes: JSON.stringify({ "1": "Gino Terentim", "2": "Dante", "4": "Read.ai meeting notes" }) };
+  assert.equal(aSosComGino(comNotetaker, { id: 1, name: "Gino Terentim" }, cfg), true);
+  console.log("Dante a sós ok");
+}

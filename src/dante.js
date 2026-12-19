@@ -20,6 +20,7 @@ const VOZ_PADRAO = ""; // definida no painel (ID de voz da ElevenLabs)
 
 export const MIGRACOES_DANTE = [`ALTER TABLE dante_reunioes ADD COLUMN base_viva TEXT`, `ALTER TABLE dante_reunioes ADD COLUMN agenda_chave TEXT`,
   `ALTER TABLE dante_reunioes ADD COLUMN mao_tema TEXT`,
+  `ALTER TABLE dante_reunioes ADD COLUMN presentes TEXT`,
   `ALTER TABLE dante_reunioes ADD COLUMN mao_contribuicao TEXT`,
   `ALTER TABLE dante_reunioes ADD COLUMN mao_em INTEGER`,
   `ALTER TABLE dante_reunioes ADD COLUMN avaliado_em INTEGER`,
@@ -197,7 +198,7 @@ async function colocarDante(env, origem, reuniao, entrarEm = null) {
         {
           type: "webhook",
           url: `${origem}/webhook/dante/?${q}`,
-          events: ["transcript.data", "participant_events.chat_message"],
+          events: ["transcript.data", "participant_events.chat_message", "participant_events.join", "participant_events.leave"],
         },
       ],
     },
@@ -675,7 +676,12 @@ export async function pensarDante(env, reuniao, gatilho, falasRecentes) {
     `Transcrição recente da reunião:\n${conversa || "(nada ainda)"}\n\n` +
     `O que você já disse nesta reunião:\n${jaDisse || "(nada ainda)"}\n` +
     `Não repita o que já disse nem confirme de novo o que já anotou: fale só o que é novo nesta resposta, em uma ou duas frases. Quando for apenas registrar algo, basta "Anotado." seguido do item novo, sem listar o que veio antes.\n\n` +
-    (gatilho.continuacao
+    (gatilho.aSos
+      ? `REUNIÃO A SÓS COM O ${String(gatilho.autor || "Gino").toUpperCase()}: só vocês dois estão na sala, então o que ele diz é com você, mesmo sem dizer o seu nome.\n` +
+        `Ele disse${gatilho.origem === "chat" ? " (no chat)" : " (em voz)"}: ${gatilho.texto}\n` +
+        `Converse como um colega de trabalho numa reunião a dois: responda ao que ele perguntou ou pediu, use o que você sabe (registro, pendências, agenda, reuniões) e, quando faltar algo para resolver uma pendência, faça uma pergunta, uma só. ` +
+        `Se ele só está pensando alto, ditando itens ou ainda não terminou o raciocínio, basta "Anotado." com o item novo, ou deixe "voz" e "chat" vazios.${mao}${soChat}\n\n`
+      : gatilho.continuacao
       ? `FALA LOGO DEPOIS DA SUA, de ${gatilho.autor || "um participante"} (em voz), sem dizer o seu nome: ${gatilho.texto}\n` +
         `Decida se é uma resposta ou continuação da conversa com você (por exemplo, a pessoa responde à sua pergunta, completa uma informação ou pergunta algo a você). ` +
         `Se for, responda em voz, curto: registre o que é novo e, se ainda faltar algo para você entender o assunto, faça a próxima pergunta, uma só. ` +
@@ -804,8 +810,27 @@ async function conversaAberta(env, reuniaoId) {
   return Date.now() - Date.parse(u.falada_em || u.criada_em) < CONVERSA_ABERTA_MS;
 }
 
+// A reunião é só o Gino e o Dante? (os eventos de entrada e saída dizem quem está na sala)
+export function aSosComGino(reuniao, participante, cfg) {
+  if (!reuniao?.presentes || participante?.id == null) return false;
+  let presentes = {};
+  try { presentes = JSON.parse(reuniao.presentes) || {}; } catch { return false; }
+  const robo = String(cfg.nome_robo || "").trim();
+  const humanos = Object.entries(presentes).filter(([, nome]) => String(nome || "").trim() !== robo && !/notetaker|read\.ai|fireflies|otter|recall/i.test(String(nome || "")));
+  if (humanos.length !== 1 || humanos[0][0] !== String(participante.id)) return false;
+  return new RegExp(`\\b${cfg.gino_nome}\\b`, "i").test(participante.name || humanos[0][1] || "");
+}
+
 async function atenderChamado(env, reuniaoId, falaId, opcoes = {}) {
   await new Promise((r) => setTimeout(r, ESPERA_CONTINUACAO_MS));
+  if (opcoes.aSos) {
+    // A frase chega em pedaços: só o último pedaço responde, juntando os anteriores.
+    const ocupado = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status IN ('pensando', 'pronta')").bind(reuniaoId).first();
+    if (ocupado?.n) return;
+    const f0 = await env.DB.prepare("SELECT autor_id, origem FROM dante_falas WHERE id = ?").bind(falaId).first();
+    const mais = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_falas WHERE reuniao_id = ? AND id > ? AND autor_id IS ? AND origem = ?").bind(reuniaoId, falaId, f0?.autor_id, f0?.origem).first();
+    if (mais?.n) return;
+  }
   if (opcoes.continuacao) {
     // Só uma resposta por vez: se outra fala já disparou a continuação, esta entra no contexto dela.
     const ocupado = await env.DB.prepare("SELECT COUNT(*) AS n FROM dante_intervencoes WHERE reuniao_id = ? AND status IN ('pensando', 'pronta')").bind(reuniaoId).first();
@@ -821,7 +846,14 @@ async function atenderChamado(env, reuniaoId, falaId, opcoes = {}) {
   )
     .bind(reuniaoId, falaId, fala.autor_id, fala.origem)
     .all();
-  const pergunta = [fala.texto, ...(depois || []).map((d) => d.texto)].join(" ");
+  let pergunta = [fala.texto, ...(depois || []).map((d) => d.texto)].join(" ");
+  if (opcoes.aSos) {
+    const ult = await env.DB.prepare("SELECT COALESCE(MAX(fala_id), 0) AS f FROM dante_intervencoes WHERE reuniao_id = ?").bind(reuniaoId).first();
+    const { results: antes } = await env.DB.prepare(
+      "SELECT texto FROM (SELECT id, texto FROM dante_falas WHERE reuniao_id = ? AND id > ? AND id < ? AND autor_id IS ? AND origem = ? ORDER BY id DESC LIMIT 6) ORDER BY id"
+    ).bind(reuniaoId, ult?.f || 0, falaId, fala.autor_id, fala.origem).all();
+    pergunta = [...(antes || []).map((d) => d.texto), pergunta].join(" ");
+  }
   // "Dante, abaixe a mão": baixa na hora, sem gastar uma chamada ao modelo.
   const semAcentoP = pergunta.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   if (maoAtiva(reuniao) && /\b(abaix|baix)\w*\s+(a\s+)?(sua\s+)?mao\b/.test(semAcentoP) && pergunta.length < 120) {
@@ -842,7 +874,7 @@ async function atenderChamado(env, reuniaoId, falaId, opcoes = {}) {
   try {
     // "Não precisa responder por voz", "responde no chat", "só anota": resposta curta, só no chat.
     const soChat = fala.origem !== "chat" && pedeSoChat(pergunta);
-    const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta, soChat, continuacao: !!opcoes.continuacao }, recentes || []);
+    const r = await pensarDante(env, reuniao, { ...fala, texto: pergunta, soChat, continuacao: !!opcoes.continuacao, aSos: !!opcoes.aSos }, recentes || []);
     // Responde pelo mesmo canal em que foi chamado: chat com chat, voz com voz.
     if (fala.origem === "chat" || soChat) {
       if (!r.chat && r.voz) r.chat = r.voz;
@@ -931,6 +963,17 @@ export async function webhookDante(request, env, ctx, url) {
   const cfg = await lerConfig(env);
   if ((participante.name || "").trim() === cfg.nome_robo.trim()) return json({ ok: true }); // a própria voz do Dante
 
+  // Quem está na sala: serve para saber se a reunião é só o Gino e o Dante.
+  if (tipo === "participant_events.join" || tipo === "participant_events.leave") {
+    if (participante.id == null) return json({ ok: true });
+    let presentes = {};
+    try { presentes = JSON.parse(reuniao.presentes || "{}") || {}; } catch { presentes = {}; }
+    if (tipo === "participant_events.join") presentes[String(participante.id)] = participante.name || "";
+    else delete presentes[String(participante.id)];
+    await env.DB.prepare("UPDATE dante_reunioes SET presentes = ? WHERE id = ?").bind(JSON.stringify(presentes), reuniao.id).run();
+    return json({ ok: true });
+  }
+
   let texto = "";
   let origem = "voz";
   let destino = null;
@@ -953,6 +996,17 @@ export async function webhookDante(request, env, ctx, url) {
     await env.DB.prepare("UPDATE dante_reunioes SET gino_participante = ? WHERE id = ?").bind(String(participante.id), reuniao.id).run();
   }
 
+  // Quem fala está na sala, mesmo que o aviso de entrada tenha se perdido.
+  if (reuniao.presentes && participante.id != null) {
+    let presentes = {};
+    try { presentes = JSON.parse(reuniao.presentes) || {}; } catch { presentes = {}; }
+    if (!(String(participante.id) in presentes)) {
+      presentes[String(participante.id)] = participante.name || "";
+      reuniao.presentes = JSON.stringify(presentes);
+      await env.DB.prepare("UPDATE dante_reunioes SET presentes = ? WHERE id = ?").bind(reuniao.presentes, reuniao.id).run();
+    }
+  }
+
   const momento = ev?.data?.data?.words?.[0]?.start_timestamp?.absolute || dados.timestamp?.absolute || agora();
   const chave = await sha256Hex(`${reuniao.id}|${origem}|${participante.id}|${momento}|${texto}`);
   const ins = await env.DB.prepare(
@@ -970,6 +1024,9 @@ export async function webhookDante(request, env, ctx, url) {
   }
   if (nova && falaId && (chamouDante(texto, cfg.nome_robo) || privadaAoDante)) {
     ctx.waitUntil(atenderChamado(env, reuniao.id, falaId));
+  } else if (nova && falaId && aSosComGino(reuniao, participante, cfg)) {
+    // Reunião só com o Gino: tudo o que ele diz é com o Dante, sem precisar chamar pelo nome.
+    ctx.waitUntil(atenderChamado(env, reuniao.id, falaId, { aSos: true }));
   } else if (nova && falaId && origem === "voz" && (await conversaAberta(env, reuniao.id))) {
     // O Dante acabou de falar: a próxima fala pode ser a resposta a ele, mesmo sem dizer "Dante".
     ctx.waitUntil(atenderChamado(env, reuniao.id, falaId, { continuacao: true }));
