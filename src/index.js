@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.17.4";
+const VERSAO = "2.17.5";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -951,7 +951,7 @@ async function acompanharAula(env, sessaoId) {
   const conh = await conhecimentoDoCurso(env, curso, (falas || []).slice(-25).map((f) => f.texto).join(" ").slice(-3000));
   const corpo = {
     model: curso.modelo || env.MODELO || MODELO_PADRAO,
-    max_tokens: 800,
+    max_tokens: 4000,
     system: sistemaMentor(curso, conh),
     messages: [{ role: "user", content: blocoTrechos(conh) + pedido }],
     tools: FERRAMENTAS_MENTOR,
@@ -1187,7 +1187,7 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
     const pedirVoz = async (reforco) => {
       const dados = await chamarMentor(env, curso, {
           model: curso.modelo || env.MODELO || MODELO_PADRAO,
-          max_tokens: 700,
+          max_tokens: 4000,
           system: sistemaMentor(curso, conh),
           messages: [{
             role: "user",
@@ -2230,7 +2230,7 @@ async function rotinasMentor(env) {
 async function montarRecado(env, curso, textos) {
   const dados = await chamarClaudeDante(env, {
     model: curso.modelo || MODELO_PADRAO,
-    max_tokens: 800,
+    max_tokens: 3000,
     system: `Você é o ${curso.nome_robo}, assistente do curso "${curso.nome}". Escreva o que você vai FALAR em voz, ao vivo, quando o professor Gino lhe der a palavra no começo da aula, para trazer os ajustes abaixo. Tom: colega respeitoso que reforça a autoridade do professor; nunca diga que ele errou, diga "um ajuste rápido de ontem" e apresente o dado certo. Comece agradecendo a palavra e termine com "Era isso, pode seguir!". Entre 40 e 110 palavras, frases curtas, sem listas, sem travessão.`,
     messages: [{ role: "user", content: `Ajustes aprovados pelo professor:\n${textos.map((t) => `- ${t}`).join("\n")}\n\nResponda só com o texto falado.` }],
   });
