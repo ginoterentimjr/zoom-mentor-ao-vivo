@@ -7,7 +7,7 @@ import { ESQUEMA_DANTE, MIGRACOES_DANTE, entradaDante, webhookDante, apiDante, a
 import { apiExterna } from "./reunioes.js";
 import { lerConfig as lerConfigDante, vozMp3, baixarTextoDropbox, gravarNoDropbox, rotinasDante, pedeParar, chamarClaude as chamarClaudeDante } from "./dante.js";
 
-const VERSAO = "2.17.2";
+const VERSAO = "2.17.3";
 const MODELO_PADRAO = "claude-sonnet-5-5";
 const NOME_ROBO_PADRAO = "Mentor Gino (IA)";
 const FOTO_PADRAO = "/mentor-gino.jpg"; // rosto padrão: o guepardo do Oráculo no cartão da casa
@@ -1200,6 +1200,11 @@ async function atenderMentorPorVoz(env, sessaoId, falaId, opcoes = {}) {
           tool_choice: { type: "auto" },
         }, ["decidir"], 1);
       let saida = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "decidir")?.input;
+      // Nas teclas, o modelo às vezes registra pela ferramenta de intervenção da aula: vale o texto dela.
+      if (!saida) {
+        const iv = (dados.content || []).find((b) => b.type === "tool_use" && b.name === "intervir")?.input;
+        if (iv?.texto) saida = { decisao: "responder", resposta: iv.texto, motivo: iv.motivo || "" };
+      }
       if (!saida) {
         const texto = (dados.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
         saida = lerDecisaoTolerante(texto) || { resposta: texto, motivo: "" };
