@@ -2,7 +2,7 @@
  * Caixa e agenda do Dante · Apps Script da conta dante.ginoterentim@gmail.com
  *
  * Entrega ao sistema do Dante:
- *  - os e-mails novos da caixa, na hora em que chegam (push do Gmail) e, por segurança, a cada 5 minutos;
+ *  - os e-mails novos da caixa, a cada minuto (ou na hora, se o push do Gmail estiver configurado);
  *    o sistema lê cada e-mail, avisa o Gino no celular e responde conforme o nível de delegação do tema;
  *  - as respostas que o Dante tem permissão (ou aprovação) para enviar, que este script envia pela conta do Dante;
  *  - os eventos dos próximos 7 dias da agenda (reuniões com link do Zoom, Meet ou Teams
@@ -15,8 +15,9 @@
  *  3. Escolha a função "configurar" e clique em Executar. Autorize o acesso (Gmail e Agenda).
  *  4. Implantar › Nova implantação › App da Web (executar como: eu; acesso: qualquer pessoa).
  *     Cole o endereço que termina em /exec no painel do Dante. Assim o sistema acorda o script na hora.
- *  5. Push do Gmail (e-mail avisado em segundos): em Serviços (+), adicione "Gmail API";
- *     em Propriedades do script, GMAIL_TOPICO = projects/SEU-PROJETO/topics/dante-gmail; rode "configurar" de novo.
+ *  5. Opcional, push do Gmail (segundos em vez de 1 minuto; exige projeto do Google Cloud com faturamento):
+ *     em Serviços (+), adicione "Gmail API"; em Propriedades do script, GMAIL_TOPICO = projects/SEU-PROJETO/topics/dante-gmail;
+ *     rode "configurar" de novo.
  * Para parar, apague os gatilhos em "Acionadores".
  */
 const URL_DANTE = 'https://zoom-mentor-ao-vivo.gino-bd3.workers.dev';
@@ -24,10 +25,18 @@ const ROTULO_LIDO = 'Dante/entregue';
 
 function configurar() {
   ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('conferirCaixa').timeBased().everyMinutes(1).create();
   ScriptApp.newTrigger('sincronizar').timeBased().everyMinutes(5).create();
-  ScriptApp.newTrigger('renovarPush').timeBased().everyDays(1).atHour(4).create();
-  renovarPush();
+  if (PropertiesService.getScriptProperties().getProperty('GMAIL_TOPICO')) {
+    ScriptApp.newTrigger('renovarPush').timeBased().everyDays(1).atHour(4).create();
+    renovarPush();
+  }
   sincronizar();
+}
+
+// A cada minuto: e-mails novos e respostas aprovadas (sem custo; o Claude só entra quando há e-mail novo).
+function conferirCaixa() {
+  rodarAgora_();
 }
 
 // Chamado pelo sistema do Dante (push do Gmail ou resposta aprovada no celular).
