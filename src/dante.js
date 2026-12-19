@@ -425,7 +425,9 @@ async function baseViva(env, reuniao, cfg) {
   const tk = await acessoDropbox(env);
   if (!tk) return null;
   const partes = [];
-  for (const caminho of String(cfg.base_arquivos || "").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 8)) {
+  const arquivos = String(cfg.base_arquivos || "").split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 8);
+  if (!arquivos.includes(ARQUIVO_PENDENCIAS)) arquivos.push(ARQUIVO_PENDENCIAS); // pendências vindas de e-mail
+  for (const caminho of arquivos) {
     const r = await fetch("https://content.dropboxapi.com/2/files/download", {
       method: "POST",
       headers: await cabecalhosDropbox(env, tk, { "Dropbox-API-Arg": argDropbox({ path: caminho }) }),
