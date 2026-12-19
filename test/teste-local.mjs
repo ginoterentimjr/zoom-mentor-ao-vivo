@@ -716,3 +716,26 @@ console.log("Chamadas simuladas:", chamadas.map((c) => c.url.replace(/https:\/\/
   globalThis.fetch = anterior;
   console.log("E-mails do Dante ok (aviso, autonomia, aprovação, fila e push)");
 }
+
+// Leitura que ficou pela metade é retomada pelo cron.
+{
+  const anterior = globalThis.fetch;
+  const avisos = [];
+  globalThis.fetch = async (url, op = {}) => {
+    const u = String(url);
+    if (u === "https://ntfy.sh/") { avisos.push(JSON.parse(op.body)); return new Response("{}", { status: 200 }); }
+    if (u.startsWith("https://script.google.com/")) return new Response("ok", { status: 200 });
+    if (u.includes("api.anthropic.com") && (JSON.parse(op.body).tools || []).some((x) => x.name === "triar_email"))
+      return new Response(JSON.stringify({ content: [{ type: "tool_use", id: "e9", name: "triar_email", input: { importante: true, tema: "Outros", resumo: "Teste.", pedido: "", prazo: "", pendencia: "", resposta: "", sensivel: false, nivel_sugerido: 2, justificativa_nivel: "x" } }], usage: {} }), { status: 200 });
+    return anterior(url, op);
+  };
+  const velho = new Date(Date.now() - 5 * 60000).toISOString();
+  await env.DB.prepare("INSERT INTO dante_emails (id, de, assunto, data, texto, confiavel, recebido_em, triado_em) VALUES ('m9', 'gino@ginoterentim.com', 'Parado', ?, 'x', 1, ?, ?)").bind(velho, velho, velho).run();
+  const { retomarTriagens } = await import("../src/dante.js");
+  await retomarTriagens(env);
+  assert.equal(avisos.length, 1, "aviso enviado na retomada");
+  await retomarTriagens(env);
+  assert.equal(avisos.length, 1, "não repete");
+  globalThis.fetch = anterior;
+  console.log("Retomada da leitura de e-mail ok");
+}

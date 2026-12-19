@@ -1273,6 +1273,7 @@ function prazoDoEncaminhamento(e, dataReuniao) {
 }
 
 export async function rotinasDante(env, origem = "https://zoom-mentor-ao-vivo.gino-bd3.workers.dev") {
+  await retomarTriagens(env).catch(() => {});
   await cobrarEncaminhamentos(env, origem).catch(() => {});
   await prepararBriefings(env, origem).catch(() => {});
   await atenderConvites(env, origem).catch(() => {});
@@ -1759,7 +1760,11 @@ export async function entradaDante(request, env, ctx, origem) {
           .then(() => env.DB.prepare("UPDATE dante_emails SET indexado = 1 WHERE id = ?").bind(id).run()).catch(() => {}));
       }
     }
-    if (triagens.length) ctx.waitUntil(Promise.all(triagens.slice(0, 8).map((id) => triarEmail(env, origem, id).catch(() => {}))));
+    // A leitura acontece antes de responder ao Apps Script (que espera): em segundo plano, o Cloudflare corta em 30 segundos.
+    if (triagens.length) {
+      await gravarValorConfig(env, "origem_publica", origem);
+      await Promise.all(triagens.slice(0, 6).map((id) => triarEmail(env, origem, id).catch(() => {})));
+    }
     return json({ ok: true, recebidos: itens.length, novos, triagens: triagens.length });
   }
   if (b.tipo === "agenda") {
@@ -2037,6 +2042,19 @@ async function triarEmail(env, origem, id) {
   });
   await env.DB.prepare("UPDATE dante_emails SET triagem = ?, nivel = ? WHERE id = ?").bind(JSON.stringify({ ...t, fiz, registrada }), nivel, id).run();
   if (nivel >= 6 && t.resposta && interno) await acordarAppsScript(env);
+}
+
+// Retoma, pelo cron, a leitura de e-mails que ficou pela metade (uma nova tentativa por e-mail).
+export async function retomarTriagens(env) {
+  const origem = await valorConfig(env, "origem_publica");
+  if (!origem) return;
+  const limite = new Date(Date.now() - 3 * 60000).toISOString();
+  const janela = new Date(Date.now() - 6 * 3600000).toISOString();
+  const { results } = await env.DB.prepare("SELECT id FROM dante_emails WHERE triado_em IS NOT NULL AND triado_em < ? AND triagem IS NULL AND recebido_em > ? ORDER BY recebido_em LIMIT 4").bind(limite, janela).all();
+  for (const e of results || []) {
+    await env.DB.prepare("UPDATE dante_emails SET triado_em = NULL, triagem = '{\"retomada\":1}' WHERE id = ? AND triagem IS NULL").bind(e.id).run();
+    await triarEmail(env, origem, e.id).catch(() => {});
+  }
 }
 
 // Rotas sem a senha do painel: Apps Script (chave), aprovação pelo celular (token) e push do Gmail.
